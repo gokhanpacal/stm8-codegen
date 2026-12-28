@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "name": "uart-echo",
+  "chip": "STM8S103F3P6",
+  "clock": { "source": "hsi", "hsi_div": 1, "cpu_div": 1 },
+  "pins": {
+    "PB5": { "label": "LED", "mode": "output-od", "initial": "high" }
+  },
+  "peripherals": {
+    "UART1": { "baud": 115200 }
+  }
+}

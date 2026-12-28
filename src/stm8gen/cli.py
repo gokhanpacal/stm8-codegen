@@ -1,0 +1,76 @@
+"""Command line: stm8gen generate | build | flash | gui | chips"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from .core.chip import available_chips, load_chip
+from .core.errors import Stm8GenError
+from .core.generate import generate, write_files
+from .core.project import load_project
+from .toolchain.sdcc import build
+from .toolchain.stvp import flash
+
+
+def run_project_command(command: str, project_file: Path, out: Path) -> int:
+    """generate, build and flash each include the steps before them."""
+    project = load_project(project_file)
+    result = generate(project)
+    written = write_files(result.files, out)
+    for warning in result.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(f"{out}: {', '.join(written) if written else 'already up to date'}")
+    if command == "generate":
+        return 0
+
+    chip = load_chip(project.chip)
+    built = build(out, project.name, chip)
+    for diagnostic in built.diagnostics:
+        print(diagnostic, file=sys.stderr)
+    if not built.ok:
+        return 1
+    print(f"{built.hex_path}: {built.flash_used} of {chip.flash_bytes} bytes")
+    if command == "flash":
+        flash(built.hex_path, chip)
+        print(f"{chip.name}: programmed and verified")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="stm8gen", description="Code generator for STM8S")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, text in [
+        ("generate", "generate C code from a project file"),
+        ("build", "generate, then compile with SDCC"),
+        ("flash", "generate, compile, then program the chip over ST-Link"),
+    ]:
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("project", type=Path)
+        sub.add_argument("-o", "--out", type=Path, help="output folder (default: next to the project file)")
+    gui = commands.add_parser("gui", help="open the graphical editor")
+    gui.add_argument("project", type=Path, nargs="?")
+    commands.add_parser("chips", help="list supported chips")
+    args = parser.parse_args(argv)
+
+    if args.command == "chips":
+        print("\n".join(available_chips()))
+        return 0
+    if args.command == "gui":
+        try:
+            from .gui.app import run
+        except ImportError as exc:
+            if not (exc.name or "").startswith("PySide6"):
+                raise
+            print("error: the editor needs PySide6: pip install stm8gen[gui]", file=sys.stderr)
+            return 1
+        return run(args.project)
+    try:
+        return run_project_command(args.command, args.project, args.out or args.project.parent)
+    except Stm8GenError as exc:
+        for message in exc.messages:
+            print(f"error: {message}", file=sys.stderr)
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+    return 1

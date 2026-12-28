@@ -1,0 +1,280 @@
+"""Settings panels. Each edits the Project in place and emits changed."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QRegularExpression, Qt, Signal
+from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.chip import Chip
+from ..core.clock import compute_clock
+from ..core.peripherals import compute_baud, compute_tick
+from ..core.project import PinConfig, Project, Uart1Config
+
+MODES = {
+    None: "Not used",
+    "input-floating": "Input, floating",
+    "input-pullup": "Input, pull-up",
+    "output-pp": "Output, push-pull",
+    "output-od": "Output, open-drain",
+}
+SOURCES = {
+    "hsi": "Internal 16 MHz (HSI)",
+    "hse-crystal": "External crystal (HSE)",
+    "hse-external": "External clock signal (HSE)",
+}
+
+
+def format_hz(hz: int) -> str:
+    for unit, size in (("MHz", 1_000_000), ("kHz", 1_000)):
+        if hz >= size:
+            return f"{hz / size:.6g} {unit}"
+    return f"{hz} Hz"
+
+
+def _fill(combo: QComboBox, items: dict) -> QComboBox:
+    for data, text in items.items():
+        combo.addItem(text, data)
+    return combo
+
+
+def _note() -> QLabel:
+    label = QLabel()
+    label.setWordWrap(True)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    return label
+
+
+class Panel(QWidget):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._loading = False
+        self.project: Project | None = None
+        self.chip: Chip | None = None
+
+    def load(self, project: Project, chip: Chip) -> None:
+        """Show the project's values without reporting them as edits."""
+        self.project, self.chip = project, chip
+        self._loading = True
+        try:
+            self._show()
+        finally:
+            self._loading = False
+
+    def _edited(self, *_) -> None:
+        if not self._loading and self.project:
+            self._store()
+            self.load(self.project, self.chip)
+            self.changed.emit()
+
+    def _show(self) -> None:
+        raise NotImplementedError
+
+    def _store(self) -> None:
+        raise NotImplementedError
+
+
+class PinPanel(Panel):
+    def __init__(self):
+        super().__init__()
+        self.pin: str | None = None
+        self.reserved: dict[str, str] = {}
+        self.title = QLabel()
+        font = self.title.font()
+        font.setBold(True)
+        font.setPointSizeF(font.pointSizeF() * 1.2)
+        self.title.setFont(font)
+        self.info = _note()
+        self.mode = _fill(QComboBox(), MODES)
+        self.label = QLineEdit()
+        self.label.setPlaceholderText("LED")
+        self.label.setMaxLength(32)
+        self.label.setValidator(QRegularExpressionValidator(QRegularExpression("[A-Za-z][A-Za-z0-9_]*")))
+        self.initial = _fill(QComboBox(), {"low": "Low", "high": "High"})
+        self.speed = _fill(QComboBox(), {"slow": "Slow, 2 MHz", "fast": "Fast, 10 MHz"})
+        self.form = QFormLayout()
+        self.form.addRow("Mode", self.mode)
+        self.form.addRow("Label", self.label)
+        self.form.addRow("Start level", self.initial)
+        self.form.addRow("Speed", self.speed)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.title)
+        layout.addWidget(self.info)
+        layout.addLayout(self.form)
+        layout.addStretch()
+        for combo in (self.mode, self.initial, self.speed):
+            combo.activated.connect(self._edited)
+        self.label.editingFinished.connect(self._label_edited)
+
+    def show_pin(self, name: str) -> None:
+        self.pin = name
+        self.load(self.project, self.chip)
+
+    def _label_edited(self) -> None:
+        cfg = self.project.pins.get(self.pin) if self.project else None
+        if cfg and (self.label.text().upper() or None) != cfg.label:
+            self._edited()
+
+    def _show(self) -> None:
+        pin = self.chip.pins.get(self.pin or "")
+        if not pin:
+            self.title.setText("No pin selected")
+            self.info.setText("Click a pin on the chip.")
+            for row in range(self.form.rowCount()):
+                self.form.setRowVisible(row, False)
+            return
+        cfg = self.project.pins.get(pin.name)
+        user = self.reserved.get(pin.name)
+        self.title.setText(f"{pin.name}, pin {pin.number}")
+        lines = []
+        if user:
+            lines.append(f"Used by {user}.")
+            if cfg:
+                lines.append("It is also set up as GPIO: set the mode to Not used, or turn the other use off.")
+        elif pin.kind == "io" and not pin.push_pull:
+            lines.append("True open-drain: needs an external pull-up to go high.")
+        if pin.kind != "io":
+            lines.append("Power supply pin." if pin.kind == "power" else "Reset pin.")
+        if pin.functions:
+            lines.append("Functions: " + ", ".join(pin.functions))
+        self.info.setText("\n".join(lines))
+
+        for index in range(self.mode.count()):
+            mode = self.mode.itemData(index)
+            possible = mode is None or not user
+            if mode == "input-pullup":
+                possible = possible and pin.pull_up
+            elif mode == "output-pp":
+                possible = possible and pin.push_pull
+            self.mode.model().item(index).setEnabled(possible)
+        output = bool(cfg and cfg.is_output)
+        self.form.setRowVisible(self.mode, pin.kind == "io" and (not user or cfg is not None))
+        self.form.setRowVisible(self.label, cfg is not None)
+        self.form.setRowVisible(self.initial, output)
+        self.form.setRowVisible(self.speed, output and pin.fast)
+        self.mode.setCurrentIndex(self.mode.findData(cfg.mode if cfg else None))
+        self.label.setText(cfg.label or "" if cfg else "")
+        self.initial.setCurrentIndex(self.initial.findData(cfg.initial if cfg else "low"))
+        self.speed.setCurrentIndex(self.speed.findData(cfg.speed if cfg else "slow"))
+
+    def _store(self) -> None:
+        mode = self.mode.currentData()
+        if mode is None:
+            self.project.pins.pop(self.pin, None)
+            return
+        cfg = PinConfig(mode, self.label.text().upper() or None)
+        if cfg.is_output:
+            cfg.initial = self.initial.currentData()
+            cfg.speed = self.speed.currentData() if self.chip.pins[self.pin].fast else "slow"
+        self.project.pins[self.pin] = cfg
+
+
+class ClockPanel(Panel):
+    def __init__(self):
+        super().__init__()
+        self.source = _fill(QComboBox(), SOURCES)
+        self.hse = QSpinBox()
+        self.hse.setSuffix(" Hz")
+        self.hse.setGroupSeparatorShown(True)
+        self.hse.setKeyboardTracking(False)
+        self.hsi_div = _fill(QComboBox(), {d: f"/ {d}" for d in (1, 2, 4, 8)})
+        self.cpu_div = _fill(QComboBox(), {1 << n: f"/ {1 << n}" for n in range(8)})
+        self.master, self.cpu = QLabel(), QLabel()
+        self.form = QFormLayout(self)
+        self.form.addRow("Source", self.source)
+        self.form.addRow("HSE frequency", self.hse)
+        self.form.addRow("HSI divider", self.hsi_div)
+        self.form.addRow("Peripheral clock", self.master)
+        self.form.addRow("CPU divider", self.cpu_div)
+        self.form.addRow("CPU clock", self.cpu)
+        for combo in (self.source, self.hsi_div, self.cpu_div):
+            combo.activated.connect(self._edited)
+        self.hse.valueChanged.connect(self._edited)
+
+    def _show(self) -> None:
+        clock = self.project.clock
+        hsi = clock.source == "hsi"
+        self.hse.setRange(1, self.chip.hse_max_hz)
+        self.source.setCurrentIndex(self.source.findData(clock.source))
+        self.hse.setValue(clock.hse_hz or 8_000_000)
+        self.hsi_div.setCurrentIndex(self.hsi_div.findData(clock.hsi_div))
+        self.cpu_div.setCurrentIndex(self.cpu_div.findData(clock.cpu_div))
+        self.form.setRowVisible(self.hse, not hsi)
+        self.form.setRowVisible(self.hsi_div, hsi)
+        tree = compute_clock(self.chip, clock)
+        self.master.setText(format_hz(tree.f_master))
+        self.cpu.setText(format_hz(tree.f_cpu))
+
+    def _store(self) -> None:
+        clock = self.project.clock
+        clock.source = self.source.currentData()
+        hsi = clock.source == "hsi"
+        clock.hse_hz = None if hsi else self.hse.value()
+        clock.hsi_div = self.hsi_div.currentData() if hsi else 1
+        clock.cpu_div = self.cpu_div.currentData()
+
+
+class PeripheralPanel(Panel):
+    def __init__(self):
+        super().__init__()
+        self.tick = QCheckBox("TIM4: 1 ms tick")
+        self.tick_info = _note()
+        self.uart = QCheckBox("UART1")
+        self.baud = QComboBox()
+        self.baud.setEditable(True)
+        self.baud.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.baud.addItems([str(b) for b in (9600, 19200, 38400, 57600, 115200, 230400)])
+        self.baud.setValidator(QIntValidator(1, 2_000_000))
+        self.uart_info = _note()
+        form = QFormLayout()
+        form.addRow("Baud rate", self.baud)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tick)
+        layout.addWidget(self.tick_info)
+        layout.addSpacing(12)
+        layout.addWidget(self.uart)
+        layout.addLayout(form)
+        layout.addWidget(self.uart_info)
+        layout.addStretch()
+        self.tick.clicked.connect(self._edited)
+        self.uart.clicked.connect(self._edited)
+        self.baud.activated.connect(self._edited)
+        self.baud.lineEdit().editingFinished.connect(self._baud_typed)
+
+    def _baud_typed(self) -> None:
+        if self.project and self.project.uart1 and self.baud.currentText() != str(self.project.uart1.baud):
+            self._edited()
+
+    def _show(self) -> None:
+        f_master = compute_clock(self.chip, self.project.clock).f_master
+        self.tick.setChecked(self.project.tick)
+        tick = compute_tick(f_master) if self.project.tick else None
+        self.tick_info.setText(
+            f"Gives millis() and delay_ms(). Error {tick.error:+.3%}." if tick else "Gives millis() and delay_ms()."
+        )
+        uart = self.project.uart1
+        self.uart.setChecked(uart is not None)
+        self.baud.setEnabled(uart is not None)
+        if uart:
+            self.baud.setEditText(str(uart.baud))
+        baud = compute_baud(f_master, uart.baud) if uart else None
+        pins = f"TX {self.chip.pin_for('UART1_TX')}, RX {self.chip.pin_for('UART1_RX')}, 8N1."
+        self.uart_info.setText(f"{pins} Baud error {baud.error:+.2%}." if baud else pins)
+
+    def _store(self) -> None:
+        self.project.tick = self.tick.isChecked()
+        text = self.baud.currentText()
+        previous = self.project.uart1.baud if self.project.uart1 else 115200
+        self.project.uart1 = Uart1Config(int(text) if text.isdigit() and int(text) else previous) \
+            if self.uart.isChecked() else None

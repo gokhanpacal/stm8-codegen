@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stm8gen"
+version = "0.1.0"
+description = "CubeMX-style code generator for STM8S, built for SDCC"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["jinja2>=3.1"]
+
+[project.optional-dependencies]
+gui = ["PySide6>=6.6"]
+
+[project.scripts]
+stm8gen = "stm8gen.cli:main"
+
+[project.gui-scripts]
+stm8gen-gui = "stm8gen.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+stm8gen = ["chips/*.json", "templates/*.j2"]
