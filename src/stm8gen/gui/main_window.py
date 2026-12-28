@@ -155,6 +155,9 @@ class MainWindow(QMainWindow):
         self.pin_panel._label_edited()
         self.peripheral_panel._baud_typed()
         self.clock_panel.hse.interpretText()
+        self.peripheral_panel.frequency.interpretText()
+        for _, duty in self.peripheral_panel.channels.values():
+            duty.interpretText()
 
     def _may_discard(self) -> bool:
         self._commit_edits()

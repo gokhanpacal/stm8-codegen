@@ -123,6 +123,23 @@ class GuiTest(unittest.TestCase):
         self.assertIsNone(self.window.project.clock.hse_hz)
         self.assertEqual(self.problems(), "")
 
+    def test_pwm(self):
+        panel = self.window.peripheral_panel
+        panel.pwm.click()
+        self.assertEqual(self.window.project.pwm.channels, {"CH1": 50})
+        self.assertEqual(self.window.chip_view._states["PD4"].text, "TIM2_CH1")
+        panel.frequency.setValue(50)
+        panel.channels["CH3"][0].click()
+        panel.channels["CH3"][1].setValue(7.5)
+        panel.channels["CH1"][0].click()
+        self.assertEqual((self.window.project.pwm.frequency_hz, self.window.project.pwm.channels), (50, {"CH3": 7.5}))
+        self.assertIn("pwm_ch3_set(3000U)", self.window.previews["board.c"].toPlainText())
+        panel.channels["CH3"][0].click()
+        self.assertIn("at least one channel", self.problems())
+        panel.pwm.click()
+        self.assertIsNone(self.window.project.pwm)
+        self.assertEqual(self.problems(), "")
+
     def test_save_takes_over_unfinished_typing(self):
         path = self.open_example()
         self.click_pin("PB5")

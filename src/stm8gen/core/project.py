@@ -11,6 +11,7 @@ from .errors import Stm8GenError
 
 SCHEMA = 1
 CLOCK_SOURCES = ("hsi", "hse-crystal", "hse-external")
+PWM_CHANNELS = ("CH1", "CH2", "CH3")
 PIN_MODES = ("input-floating", "input-pullup", "output-pp", "output-od")
 
 
@@ -40,6 +41,12 @@ class Uart1Config:
 
 
 @dataclass
+class PwmConfig:
+    frequency_hz: int
+    channels: dict[str, float] = field(default_factory=dict)  # start duty in percent
+
+
+@dataclass
 class Project:
     name: str
     chip: str
@@ -47,6 +54,7 @@ class Project:
     pins: dict[str, PinConfig] = field(default_factory=dict)
     tick: bool = False  # TIM4 as 1 ms time base
     uart1: Uart1Config | None = None
+    pwm: PwmConfig | None = None  # TIM2
 
 
 def _check_keys(data, allowed: set[str], required: set[str], where: str) -> list[str]:
@@ -109,9 +117,12 @@ def parse_project(data) -> Project:
         errors += pin_errors
 
     peripherals = data.get("peripherals", {})
-    tim4 = uart1 = None
-    peripheral_errors = _check_keys(peripherals, {"TIM4", "UART1"}, set(), "peripherals")
+    tim4 = uart1 = pwm = None
+    peripheral_errors = _check_keys(peripherals, {"TIM2", "TIM4", "UART1"}, set(), "peripherals")
     if not peripheral_errors:
+        if "TIM2" in peripherals:
+            pwm, pwm_errors = _parse_pwm(peripherals["TIM2"])
+            peripheral_errors += pwm_errors
         if "TIM4" in peripherals:
             tim4 = peripherals["TIM4"]
             tim4_errors = _check_keys(tim4, {"mode"}, {"mode"}, "TIM4")
@@ -133,6 +144,7 @@ def parse_project(data) -> Project:
         pins={name: PinConfig(**cfg) for name, cfg in pins.items()},
         tick=tim4 is not None,
         uart1=Uart1Config(**uart1) if uart1 else None,
+        pwm=pwm,
     )
 
 
@@ -160,6 +172,12 @@ def project_to_dict(project: Project) -> dict:
             pin["speed"] = cfg.speed
         data["pins"][name] = pin
     peripherals = {}
+    if project.pwm:
+        peripherals["TIM2"] = {
+            "mode": "pwm",
+            "frequency_hz": project.pwm.frequency_hz,
+            "channels": {name: {"duty": duty} for name, duty in sorted(project.pwm.channels.items())},
+        }
     if project.tick:
         peripherals["TIM4"] = {"mode": "tick-1ms"}
     if project.uart1:
@@ -176,6 +194,29 @@ def save_project(project: Project, path: Path) -> None:
         path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
     except OSError as exc:
         raise Stm8GenError(f"cannot write {path}: {exc}") from exc
+
+
+def _parse_pwm(data) -> tuple[PwmConfig | None, list[str]]:
+    keys = {"mode", "frequency_hz", "channels"}
+    errors = _check_keys(data, keys, keys, "TIM2")
+    if errors:
+        return None, errors
+    errors += _choice(data, "mode", ("pwm",), "TIM2")
+    if type(data["frequency_hz"]) is not int or data["frequency_hz"] <= 0:
+        errors.append("TIM2: 'frequency_hz' must be a positive integer")
+    channels = {}
+    channel_errors = _check_keys(data["channels"], set(PWM_CHANNELS), set(), "TIM2 channels")
+    if not channel_errors:
+        for name, channel in data["channels"].items():
+            where = f"TIM2 {name}"
+            problems = _check_keys(channel, {"duty"}, {"duty"}, where)
+            if not problems and (type(channel["duty"]) not in (int, float) or not 0 <= channel["duty"] <= 100):
+                problems = [f"{where}: 'duty' must be a number from 0 to 100"]
+            if not problems:
+                channels[name] = channel["duty"]
+            channel_errors += problems
+    errors += channel_errors
+    return (None, errors) if errors else (PwmConfig(data["frequency_hz"], channels), [])
 
 
 def _no_duplicates(pairs):

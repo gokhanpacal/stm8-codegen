@@ -42,6 +42,15 @@ ISR(tim4_isr, {{ chip.irqs.TIM4_UPDATE }});
 uint32_t millis(void);
 void delay_ms(uint16_t ms);  /* accurate to one tick; needs interrupts enabled */
 {% endif %}
+{% if pwm %}
+
+/* PWM from TIM2 at {{ "%.6g" | format(pwm.frequency) }} Hz. The duty cycle is value / PWM_PERIOD:
+   0 is always low, PWM_PERIOD always high. It changes at the start of the next period. */
+#define PWM_PERIOD {{ pwm.counts }}U
+{% for n, pin, duty, value in pwm_channels %}
+void pwm_ch{{ n }}_set(uint16_t value);  /* {{ pin }} */
+{% endfor %}
+{% endif %}
 {% if baud %}
 
 /* UART1, {{ project.uart1.baud }} baud 8N1, TX {{ chip.pin_for("UART1_TX") }}, RX {{ chip.pin_for("UART1_RX") }}. There is no receive buffer:

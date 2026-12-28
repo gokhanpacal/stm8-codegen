@@ -10,7 +10,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from .chip import Chip, load_chip
 from .clock import compute_clock
 from .errors import Stm8GenError
-from .peripherals import compute_baud, compute_tick
+from .peripherals import compute_baud, compute_pwm, compute_tick
 from .project import PinConfig, Project
 from .usercode import merge
 from .validate import validate
@@ -40,6 +40,9 @@ def port_setups(project: Project, chip: Chip) -> list[PortSetup]:
         # TX idles high before the UART takes over; RX must not float when unconnected
         pins[chip.pin_for("UART1_TX")] = PinConfig("output-pp", initial="high")
         pins[chip.pin_for("UART1_RX")] = PinConfig("input-pullup")
+    if project.pwm:
+        for channel in project.pwm.channels:  # low until the timer takes over
+            pins[chip.pin_for(f"TIM2_{channel}")] = PinConfig("output-pp")
     ports: dict[str, dict[str, int]] = {}
     for name, cfg in pins.items():
         pin = chip.pins[name]
@@ -76,10 +79,19 @@ def generate(project: Project) -> Result:
         chip=chip,
         clock=clock,
         tick=compute_tick(clock.f_master) if project.tick else None,
+        pwm=compute_pwm(clock.f_master, project.pwm.frequency_hz) if project.pwm else None,
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
         labels=[(c.label, chip.pins[n], c) for n, c in sorted(project.pins.items()) if c.label],
     )
+    if pwm := context["pwm"]:
+        channels = sorted(project.pwm.channels.items())
+        context["pwm_channels"] = [
+            (int(name[2]), chip.pin_for(f"TIM2_{name}"), duty, pwm.compare(duty)) for name, duty in channels
+        ]
+        # CC1E is bit 0 and CC2E bit 4 of CCER1; CC3E is bit 0 of CCER2
+        context["ccer1"] = sum({"CH1": 0x01, "CH2": 0x10}.get(name, 0) for name, _ in channels)
+        context["ccer2"] = int("CH3" in project.pwm.channels)
     templates = {
         "main.c": "main.c.j2",
         "board.h": "board.h.j2",
