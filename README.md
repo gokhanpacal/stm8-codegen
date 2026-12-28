@@ -1,31 +1,89 @@
 # stm8-codegen
 
-Open-source CubeMX-style code generator for STM8S, built for SDCC.
+[![Tests](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml/badge.svg)](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-STM8CubeMX shows you the configuration. stm8-codegen writes the code: plain C
-with direct register access, no Standard Peripheral Library needed.
+**STM8CubeMX shows you the configuration. stm8-codegen writes the code.**
 
-**Status: early.** Supports the STM8S103F3P6 (TSSOP20): clock, GPIO, 1 ms tick (TIM4) and UART1.
-Generated code is compile-tested with SDCC 4.6.0. Clock (HSI), GPIO, tick and UART1 have run on a real STM8S103F3; HSE has not.
+An open-source, CubeMX-style editor and code generator for STM8S, built for the free
+[SDCC](https://sdcc.sourceforge.net) compiler. Click the pins, set the clock, press Flash.
 
-## Usage
+![The editor: pin map, pin settings and generated code](docs/screenshot.png)
 
-Needs Python 3.10+. Building needs [SDCC](https://sdcc.sourceforge.net).
-Flashing needs an ST-Link and ST's STVP (part of STVD), so it is Windows only. The generated Makefile
-is an alternative for other systems: `make` uses SDCC and `make flash` uses stm8flash (not tested yet).
+- **Plain C.** Direct register access, no Standard Peripheral Library and no patches for SDCC.
+- **Small.** An LED blink with a 1 ms tick is 382 bytes of flash.
+- **Catches mistakes early.** Pin conflicts, push-pull on a true open-drain pin or a baud rate
+  the clock cannot reach are reported before you compile.
+- **Keeps your code.** `USER CODE` blocks in `main.c` survive regeneration.
+- **One key from editor to chip.** Generate, build and flash over ST-Link.
+- **Works without the editor.** Everything is also on the command line, from a readable JSON file.
+
+## Status
+
+Early, but it runs on real hardware.
+
+| | Generated | Run on an STM8S103F3 |
+|---|---|---|
+| Internal clock (HSI) and dividers | yes | at 16 MHz |
+| External clock (HSE) | yes | not yet |
+| GPIO | yes | open-drain output |
+| 1 ms tick: `millis()`, `delay_ms()` (TIM4) | yes | yes |
+| UART1, polled | yes | internal loopback at 115200 baud |
+| PWM, ADC, I2C, SPI, external interrupts | planned | |
+
+Supported chip: **STM8S103F3P6** (TSSOP20). Chips are described in JSON files;
+[adding one](CONTRIBUTING.md#adding-a-chip) is a good first contribution.
+
+## Quick start
+
+You need Python 3.10+ and [SDCC](https://sdcc.sourceforge.net).
 
 ```
+git clone https://github.com/gokhanpacal/stm8-codegen.git
+cd stm8-codegen
 pip install -e .[gui]
 stm8gen gui examples/blink/blink.json
 ```
 
-In the editor, click a pin to set it up. Generate writes the code, Build also compiles it and
-Flash also programs the chip. The same steps work without the editor:
+Click a pin to set it up, then press **Generate** (F5), **Build** (F7) or **Flash** (F8).
+Each one includes the steps before it. Write your own code in `main.c`, between the
+`USER CODE BEGIN` and `END` comments:
+
+```c
+while (1) {
+    /* USER CODE BEGIN loop */
+    LED_TOGGLE();
+    delay_ms(500);
+    /* USER CODE END loop */
+}
+```
+
+Every `.c` file in the project folder is compiled. The other generated files are overwritten.
+
+### Flashing
+
+Flash uses an ST-Link V2 and ST's STVP, which is part of
+[STVD](https://www.st.com/en/development-tools/stvd-stm8.html), so it is Windows only. It replaces the
+program in the chip and leaves EEPROM and option bytes alone.
+
+| ST-Link | Board |
+|---|---|
+| SWIM | SWIM (PD1) |
+| RST | NRST |
+| GND | GND |
+| 3.3V | 3V3 |
+
+If the chip does not answer, measure its supply first: it needs at least 2.95 V.
+
+On other systems the generated `Makefile` is an alternative: `make` uses SDCC, `make flash` uses
+stm8flash (not tested yet).
+
+### Command line
 
 ```
-stm8gen generate examples/blink/blink.json
-stm8gen build examples/blink/blink.json
-stm8gen flash examples/blink/blink.json
+stm8gen generate project.json
+stm8gen build project.json
+stm8gen flash project.json
 ```
 
 ## Project file
@@ -56,23 +114,22 @@ stm8gen flash examples/blink/blink.json
 | `initial` | `low`, `high` (outputs) |
 | `speed` | `slow`, `fast` (outputs) |
 
-A label such as `LED` gives you `LED_HIGH()`, `LED_LOW()`, `LED_TOGGLE()` and `LED_READ()`.
+What you get in C:
 
-`TIM4` gives you `millis()` and `delay_ms()`. `UART1` (8N1, TX on PD5, RX on PD6) gives you
-`uart1_write()`, `uart1_print()`, `uart1_available()` and `uart1_read()`; receiving is polled,
-without a buffer. You get a warning when the clock cannot hit the tick or baud rate closely
-enough, and an error when the baud rate would be more than 2.5% off.
+| Setting | Code |
+|---|---|
+| Label `LED` | `LED_HIGH()`, `LED_LOW()`, `LED_TOGGLE()`, `LED_READ()` |
+| `TIM4` | `millis()`, `delay_ms()` |
+| `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()` |
 
-Configurations the chip cannot do are rejected, for example push-pull on PB4/PB5,
-which are true open-drain.
+UART1 has no receive buffer yet: read each byte before the next one arrives.
+You get a warning when the tick or baud rate is not exact enough, and an error when the baud rate
+would be more than 2.5% off.
 
-Every `.c` file in the project folder is compiled. Your code goes in `main.c` between the `USER CODE BEGIN` and `END` comments and is kept
-when you regenerate. The other files are overwritten.
+## Contributing
 
-## Tests
+Bug reports, chips and peripherals are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-```
-python -m unittest discover -s tests
-```
+## License
 
-Tests that need SDCC, COSMIC `cxstm8` or PySide6 are skipped when it is missing.
+[MIT](LICENSE). Not affiliated with STMicroelectronics.

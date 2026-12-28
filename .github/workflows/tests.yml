@@ -1,0 +1,37 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux with SDCC
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SDCC and Qt libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sdcc libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
+          sdcc --version
+      - run: pip install -e .[gui]
+      - run: python -m unittest discover -s tests -v
+
+  windows:
+    name: Windows, Python 3.10
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - run: pip install -e .[gui]
+      - run: python -m unittest discover -s tests -v
