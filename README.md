@@ -26,10 +26,11 @@ Early, but it runs on real hardware.
 |---|---|---|
 | Internal clock (HSI) and dividers | yes | at 16 MHz |
 | External clock (HSE) | yes | not yet |
-| GPIO | yes | open-drain output |
+| GPIO | yes | outputs; inputs not yet |
 | 1 ms tick: `millis()`, `delay_ms()` (TIM4) | yes | yes |
 | UART1, polled | yes | internal loopback at 115200 baud |
-| PWM, ADC, I2C, SPI, external interrupts | planned | |
+| PWM on three channels (TIM2) | yes | 1 kHz, 0 to 100% |
+| ADC, I2C, SPI, external interrupts | planned | |
 
 Supported chip: **STM8S103F3P6** (TSSOP20). Chips are described in JSON files;
 [adding one](CONTRIBUTING.md#adding-a-chip) is a good first contribution.
@@ -99,6 +100,7 @@ stm8gen flash project.json
     "PD3": { "label": "BUTTON", "mode": "input-pullup" }
   },
   "peripherals": {
+    "TIM2": { "mode": "pwm", "frequency_hz": 1000, "channels": { "CH1": { "duty": 25 } } },
     "TIM4": { "mode": "tick-1ms" },
     "UART1": { "baud": 115200 }
   }
@@ -113,12 +115,14 @@ stm8gen flash project.json
 | `mode` | `input-floating`, `input-pullup`, `output-pp`, `output-od` |
 | `initial` | `low`, `high` (outputs) |
 | `speed` | `slow`, `fast` (outputs) |
+| `TIM2.channels` | `CH1` (PD4), `CH2` (PD3), `CH3` (PA3), each with a start `duty` in percent |
 
 What you get in C:
 
 | Setting | Code |
 |---|---|
 | Label `LED` | `LED_HIGH()`, `LED_LOW()`, `LED_TOGGLE()`, `LED_READ()` |
+| `TIM2` | `PWM_PERIOD`, `pwm_ch1_set()` to `pwm_ch3_set()`: 0 is off, `PWM_PERIOD / 4` is 25% |
 | `TIM4` | `millis()`, `delay_ms()` |
 | `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()` |
 

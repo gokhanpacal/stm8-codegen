@@ -15,7 +15,7 @@ from stm8gen.core.chip import load_chip
 from stm8gen.core.clock import compute_clock
 from stm8gen.core.errors import Stm8GenError
 from stm8gen.core.generate import generate, port_setups, write_files
-from stm8gen.core.peripherals import compute_baud, compute_tick
+from stm8gen.core.peripherals import compute_baud, compute_pwm, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
 
 CHIP = load_chip("STM8S103F3P6")
@@ -32,6 +32,11 @@ TICK = {"TIM4": {"mode": "tick-1ms"}}
 UART = {"UART1": {"baud": 115200}}
 
 
+def pwm(frequency_hz=1000, **duties):
+    channels = {name: {"duty": duty} for name, duty in duties.items()}
+    return {"TIM2": {"mode": "pwm", "frequency_hz": frequency_hz, "channels": channels}}
+
+
 # Covers every clock source and every pin mode
 CONFIGS = {
     "empty": project(),
@@ -46,6 +51,11 @@ CONFIGS = {
     "tick": project(peripherals=TICK),
     "uart": project(peripherals=UART),
     "tick+uart": project({"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART}),
+    "pwm": project(peripherals=pwm(CH2=50)),
+    "pwm-slow": project(peripherals=pwm(1, CH3=7.5)),
+    "everything": project(
+        {"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART, **pwm(20_000, CH1=0, CH2=33.3, CH3=100)}
+    ),
     "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
     "external": project(source="hse-external", hse_hz=16_000_000),
 }
@@ -147,8 +157,40 @@ class PeripheralTest(unittest.TestCase):
         self.assertIsNone(compute_baud(16_000_000, 2_000_000))
         self.assertIsNone(compute_baud(16_000_000, 100))
 
+    def test_pwm(self):
+        for f_master, hz, expected in [
+            (16_000_000, 1000, (0, 16000)),
+            (16_000_000, 244, (1, 32787)),  # 65574 counts would not fit without the prescaler
+            (16_000_000, 50, (3, 40000)),
+            (16_000_000, 1, (8, 62500)),
+            (125_000, 1000, (0, 125)),
+        ]:
+            got = compute_pwm(f_master, hz)
+            self.assertEqual((got.pscr, got.counts), expected)
+            self.assertAlmostEqual(got.frequency / hz, 1, delta=0.01)
+        got = compute_pwm(16_000_000, 1000)
+        self.assertEqual([got.compare(d) for d in (0, 7.5, 50, 100)], [0, 1200, 8000, 16000])
+        self.assertIsNone(compute_pwm(16_000_000, 5_000_000))
+
+    def test_pwm_code(self):
+        code = generate(CONFIGS["everything"]).files["board.c"]
+        for text in ("TIM2_ARRH = 0x03", "TIM2_ARRL = 0x1F", "TIM2_CCER1 = 0x11", "TIM2_CCER2 = 0x01",
+                     "pwm_ch1_set(0U)", "pwm_ch2_set(266U)", "pwm_ch3_set(800U)"):
+            self.assertIn(text, code)
+        self.assertNotIn("CCER2", generate(CONFIGS["pwm"]).files["board.c"])
+
+    def test_few_pwm_steps_warn(self):
+        self.assertIn("only 80 duty steps", generate(project(peripherals=pwm(200_000, CH1=50))).warnings[0])
+
     def test_rejected(self):
         for text, make in [
+            ("TIM2_CH1", lambda: project({"PD4": {"mode": "output-pp"}}, pwm(CH1=50))),
+            ("at least one channel", lambda: project(peripherals=pwm())),
+            ("out of range", lambda: project(peripherals=pwm(5_000_000, CH1=50))),
+            ("from 0 to 100", lambda: project(peripherals=pwm(CH1=101))),
+            ("from 0 to 100", lambda: project(peripherals=pwm(CH1=float("nan")))),
+            ("positive integer", lambda: project(peripherals=pwm(0, CH1=50))),
+            ("unknown key 'CH4'", lambda: project(peripherals=pwm(CH4=50))),
             ("UART1_TX", lambda: project({"PD5": {"mode": "output-pp"}}, UART)),
             ("UART1_RX", lambda: project({"PD6": {"mode": "input-pullup"}}, UART)),
             ("off with this clock", lambda: project(peripherals={"UART1": {"baud": 121_000}}, hsi_div=8)),
@@ -250,18 +292,20 @@ class ExampleTest(unittest.TestCase):
 class CompileTest(TempDirCase):
     """Compiles every config, using every label macro and board function."""
 
-    CALLS = ["delay_ms(1)", "millis()", "uart1_write(1)", 'uart1_print("x")', "uart1_available()", "uart1_read()"]
+    # called as statements, and used as values
+    ACTIONS = ["delay_ms(1)", "uart1_write(1)", 'uart1_print("x")'] + [f"pwm_ch{n}_set(PWM_PERIOD / 4)" for n in (1, 2, 3)]
+    VALUES = ["millis()", "uart1_available()", "uart1_read()"]
 
     def build(self, name, compile_one, link):
         out = self.dir / name
         files = generate(CONFIGS[name]).files
         header = files["board.h"]
-        calls = re.findall(r"#define (\w+_(?:READ|HIGH|LOW|TOGGLE)\(\))", header)
-        calls += [c for c in self.CALLS if f" {c.split('(')[0]}(" in header]
+        values = re.findall(r"#define (\w+_(?:READ|HIGH|LOW|TOGGLE)\(\))", header) + self.VALUES
+        lines = [f"(void)({c});\n" for c in values if f" {c.split('(')[0]}(" in header]
+        lines += [f"{c};\n" for c in self.ACTIONS if f" {c.split('(')[0]}(" in header]
         files["main.c"] = files["main.c"].replace(
             "/* USER CODE BEGIN loop */\n",
-            "/* USER CODE BEGIN loop */\n" + "".join(f"(void)({c});\n" if c != "delay_ms(1)" and "write" not in c
-                                                      and "print" not in c else f"{c};\n" for c in calls))
+            "/* USER CODE BEGIN loop */\n" + "".join(lines))
         write_files(files, out)
         output = ""
         for command in [compile_one("main.c"), compile_one("board.c"), *link]:

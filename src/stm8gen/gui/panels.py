@@ -7,6 +7,7 @@ from PySide6.QtGui import QIntValidator, QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFormLayout,
     QLabel,
     QLineEdit,
@@ -17,8 +18,8 @@ from PySide6.QtWidgets import (
 
 from ..core.chip import Chip
 from ..core.clock import compute_clock
-from ..core.peripherals import compute_baud, compute_tick
-from ..core.project import PinConfig, Project, Uart1Config
+from ..core.peripherals import compute_baud, compute_pwm, compute_tick
+from ..core.project import PWM_CHANNELS, PinConfig, Project, PwmConfig, Uart1Config
 
 MODES = {
     None: "Not used",
@@ -230,6 +231,28 @@ class PeripheralPanel(Panel):
         super().__init__()
         self.tick = QCheckBox("TIM4: 1 ms tick")
         self.tick_info = _note()
+        self.pwm = QCheckBox("TIM2: PWM")
+        self.frequency = QSpinBox()
+        self.frequency.setRange(1, 1_000_000)
+        self.frequency.setValue(1000)
+        self.frequency.setSuffix(" Hz")
+        self.frequency.setGroupSeparatorShown(True)
+        self.frequency.setKeyboardTracking(False)
+        self.channels: dict[str, tuple[QCheckBox, QDoubleSpinBox]] = {}
+        self.pwm_form = QFormLayout()
+        self.pwm_form.addRow("Frequency", self.frequency)
+        for name in PWM_CHANNELS:
+            enabled, duty = QCheckBox(name), QDoubleSpinBox()
+            duty.setRange(0, 100)
+            duty.setValue(50)
+            duty.setSuffix(" % duty")
+            duty.setKeyboardTracking(False)
+            duty.setAccessibleName(f"{name} duty")
+            self.channels[name] = enabled, duty
+            self.pwm_form.addRow(enabled, duty)
+            enabled.clicked.connect(self._edited)
+            duty.valueChanged.connect(self._edited)
+        self.pwm_info = _note()
         self.uart = QCheckBox("UART1")
         self.baud = QComboBox()
         self.baud.setEditable(True)
@@ -243,14 +266,25 @@ class PeripheralPanel(Panel):
         layout.addWidget(self.tick)
         layout.addWidget(self.tick_info)
         layout.addSpacing(12)
+        layout.addWidget(self.pwm)
+        layout.addLayout(self.pwm_form)
+        layout.addWidget(self.pwm_info)
+        layout.addSpacing(12)
         layout.addWidget(self.uart)
         layout.addLayout(form)
         layout.addWidget(self.uart_info)
         layout.addStretch()
         self.tick.clicked.connect(self._edited)
+        self.pwm.clicked.connect(self._pwm_toggled)
+        self.frequency.valueChanged.connect(self._edited)
         self.uart.clicked.connect(self._edited)
         self.baud.activated.connect(self._edited)
         self.baud.lineEdit().editingFinished.connect(self._baud_typed)
+
+    def _pwm_toggled(self, on: bool) -> None:
+        if on and not any(box.isChecked() for box, _ in self.channels.values()):
+            self.channels["CH1"][0].setChecked(True)
+        self._edited()
 
     def _baud_typed(self) -> None:
         if self.project and self.project.uart1 and self.baud.currentText() != str(self.project.uart1.baud):
@@ -263,6 +297,7 @@ class PeripheralPanel(Panel):
         self.tick_info.setText(
             f"Gives millis() and delay_ms(). Error {tick.error:+.3%}." if tick else "Gives millis() and delay_ms()."
         )
+        self._show_pwm(f_master)
         uart = self.project.uart1
         self.uart.setChecked(uart is not None)
         self.baud.setEnabled(uart is not None)
@@ -272,8 +307,27 @@ class PeripheralPanel(Panel):
         pins = f"TX {self.chip.pin_for('UART1_TX')}, RX {self.chip.pin_for('UART1_RX')}, 8N1."
         self.uart_info.setText(f"{pins} Baud error {baud.error:+.2%}." if baud else pins)
 
+    def _show_pwm(self, f_master: int) -> None:
+        config = self.project.pwm
+        self.pwm.setChecked(config is not None)
+        for row in range(self.pwm_form.rowCount()):
+            self.pwm_form.setRowVisible(row, config is not None)
+        if config:
+            self.frequency.setValue(config.frequency_hz)
+        for name, (enabled, duty) in self.channels.items():
+            on = config is not None and name in config.channels
+            enabled.setText(f"{name}, {self.chip.pin_for(f'TIM2_{name}')}")
+            enabled.setChecked(on)
+            duty.setEnabled(on)
+            if on:
+                duty.setValue(config.channels[name])
+        pwm = compute_pwm(f_master, config.frequency_hz) if config else None
+        self.pwm_info.setText(f"{pwm.counts} duty steps at {pwm.frequency:.6g} Hz." if pwm else "")
+
     def _store(self) -> None:
         self.project.tick = self.tick.isChecked()
+        channels = {name: duty.value() for name, (enabled, duty) in self.channels.items() if enabled.isChecked()}
+        self.project.pwm = PwmConfig(self.frequency.value(), channels) if self.pwm.isChecked() else None
         text = self.baud.currentText()
         previous = self.project.uart1.baud if self.project.uart1 else 115200
         self.project.uart1 = Uart1Config(int(text) if text.isdigit() and int(text) else previous) \

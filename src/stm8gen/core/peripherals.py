@@ -1,4 +1,4 @@
-"""TIM4 tick and UART1 baud rate arithmetic (RM0016, TIM4 and UART chapters)."""
+"""TIM4 tick, UART1 baud rate and TIM2 PWM arithmetic (RM0016, timer and UART chapters)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ TICK_HZ = 1000
 MIN_CYCLES_PER_TICK = 200
 BAUD_WARN = 0.01
 BAUD_MAX = 0.025
+PWM_MIN_COUNTS = 10
+PWM_WARN_COUNTS = 100  # below this a duty step is coarser than 1%
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,29 @@ class Baud:
     brr1: int
     brr2: int
     error: float
+
+
+@dataclass(frozen=True)
+class Pwm:
+    pscr: int  # prescaler is 2^pscr
+    counts: int  # per period; ARR is counts - 1
+    frequency: float
+
+    def compare(self, duty: float) -> int:
+        """Compare value for a duty cycle in percent."""
+        return round(self.counts * duty / 100)
+
+
+def compute_pwm(f_master: int, frequency_hz: int) -> Pwm | None:
+    """Setting with the finest duty steps; None if the frequency is out of range."""
+    for pscr in range(16):
+        counts = round(f_master / (frequency_hz << pscr))
+        # at most 65535, so that a compare value of counts (100%) still fits
+        if counts <= 0xFFFF:
+            if counts < PWM_MIN_COUNTS:
+                return None
+            return Pwm(pscr, counts, f_master / (counts << pscr))
+    return None
 
 
 def compute_tick(f_master: int) -> Tick | None:

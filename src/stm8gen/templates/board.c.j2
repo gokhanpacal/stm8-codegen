@@ -64,6 +64,35 @@ void delay_ms(uint16_t ms)
 }
 
 {% endif %}
+{% if pwm %}
+{% for n, pin, duty, value in pwm_channels %}
+void pwm_ch{{ n }}_set(uint16_t value)
+{
+    TIM2_CCR{{ n }}H = (uint8_t)(value >> 8);  /* high byte first */
+    TIM2_CCR{{ n }}L = (uint8_t)value;
+}
+
+{% endfor %}
+static void tim2_init(void)
+{
+    TIM2_PSCR = {{ pwm.pscr | hex2 }};                 /* fMASTER / {{ 2 ** pwm.pscr }} */
+    TIM2_ARRH = {{ ((pwm.counts - 1) // 256) | hex2 }};                 /* {{ pwm.counts }} counts, high byte first */
+    TIM2_ARRL = {{ ((pwm.counts - 1) % 256) | hex2 }};
+{% for n, pin, duty, value in pwm_channels %}
+    TIM2_CCMR{{ n }} = 0x68;                /* PWM mode 1, preload on */
+    pwm_ch{{ n }}_set({{ value }}U);{{ " " * (18 - (value | string | length)) }}/* {{ duty }}% */
+{% endfor %}
+{% if ccer1 %}
+    TIM2_CCER1 = {{ ccer1 | hex2 }};                /* enable outputs, active high */
+{% endif %}
+{% if ccer2 %}
+    TIM2_CCER2 = {{ ccer2 | hex2 }};                /* enable output, active high */
+{% endif %}
+    TIM2_EGR = 0x01;                  /* load prescaler, period and duty now */
+    TIM2_CR1 = 0x81;                  /* ARPE, start */
+}
+
+{% endif %}
 {% if baud %}
 static void uart1_init(void)
 {
@@ -102,6 +131,9 @@ void board_init(void)
     clock_init();
 {% if ports %}
     gpio_init();
+{% endif %}
+{% if pwm %}
+    tim2_init();
 {% endif %}
 {% if baud %}
     uart1_init();

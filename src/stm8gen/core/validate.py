@@ -5,7 +5,16 @@ from __future__ import annotations
 from .chip import Chip
 from .clock import compute_clock
 from .errors import Stm8GenError
-from .peripherals import BAUD_MAX, BAUD_WARN, MIN_CYCLES_PER_TICK, TICK_HZ, compute_baud, compute_tick
+from .peripherals import (
+    BAUD_MAX,
+    BAUD_WARN,
+    MIN_CYCLES_PER_TICK,
+    PWM_WARN_COUNTS,
+    TICK_HZ,
+    compute_baud,
+    compute_pwm,
+    compute_tick,
+)
 from .project import Project
 
 
@@ -19,6 +28,9 @@ def reserved_pins(project: Project, chip: Chip) -> dict[str, str]:
     if project.uart1:
         for function in ("UART1_TX", "UART1_RX"):
             reserved[chip.pin_for(function)] = function
+    if project.pwm:
+        for channel in project.pwm.channels:
+            reserved[chip.pin_for(f"TIM2_{channel}")] = f"TIM2_{channel} (PWM)"
     return reserved
 
 
@@ -55,6 +67,14 @@ def validate(project: Project, chip: Chip) -> list[str]:
                 errors.append(f"TIM4: a 1 ms tick needs a CPU clock of at least {MIN_CYCLES_PER_TICK * TICK_HZ} Hz")
             elif tick.error:
                 warnings.append(f"TIM4: the 1 ms tick runs {tick.error:+.3%} off with this clock")
+        if project.pwm:
+            pwm = compute_pwm(tree.f_master, project.pwm.frequency_hz)
+            if not project.pwm.channels:
+                errors.append("TIM2: PWM needs at least one channel")
+            if pwm is None:
+                errors.append(f"TIM2: {project.pwm.frequency_hz} Hz PWM is out of range at {tree.f_master} Hz")
+            elif pwm.counts < PWM_WARN_COUNTS:
+                warnings.append(f"TIM2: only {pwm.counts} duty steps at {pwm.frequency:.6g} Hz with this clock")
         if project.uart1:
             baud = compute_baud(tree.f_master, project.uart1.baud)
             if baud is None:

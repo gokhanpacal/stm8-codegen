@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "pwm-fade",
+  "chip": "STM8S103F3P6",
+  "clock": { "source": "hsi", "hsi_div": 1, "cpu_div": 1 },
+  "peripherals": {
+    "TIM2": { "mode": "pwm", "frequency_hz": 1000, "channels": { "CH1": { "duty": 0 } } },
+    "TIM4": { "mode": "tick-1ms" }
+  }
+}
