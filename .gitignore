@@ -1,0 +1,13 @@
+__pycache__/
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Generated from examples/*/*.json; main.c is kept because it holds user code
+examples/*/board.[ch]
+examples/*/stm8s*.h
+examples/*/Makefile
+*.rel
+*.ihx
+*.hex

@@ -1,0 +1,198 @@
+"""Project file model. Parsing checks shape and types; validate.py checks the hardware."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .errors import Stm8GenError
+
+SCHEMA = 1
+CLOCK_SOURCES = ("hsi", "hse-crystal", "hse-external")
+PIN_MODES = ("input-floating", "input-pullup", "output-pp", "output-od")
+
+
+@dataclass
+class ClockConfig:
+    source: str = "hsi"
+    hse_hz: int | None = None
+    hsi_div: int = 1
+    cpu_div: int = 1
+
+
+@dataclass
+class PinConfig:
+    mode: str
+    label: str | None = None
+    initial: str = "low"
+    speed: str = "slow"
+
+    @property
+    def is_output(self) -> bool:
+        return self.mode.startswith("output")
+
+
+@dataclass
+class Uart1Config:
+    baud: int
+
+
+@dataclass
+class Project:
+    name: str
+    chip: str
+    clock: ClockConfig = field(default_factory=ClockConfig)
+    pins: dict[str, PinConfig] = field(default_factory=dict)
+    tick: bool = False  # TIM4 as 1 ms time base
+    uart1: Uart1Config | None = None
+
+
+def _check_keys(data, allowed: set[str], required: set[str], where: str) -> list[str]:
+    if not isinstance(data, dict):
+        return [f"{where}: expected an object"]
+    errors = [f"{where}: unknown key '{k}'" for k in sorted(set(data) - allowed)]
+    errors += [f"{where}: missing key '{k}'" for k in sorted(required - set(data))]
+    return errors
+
+
+def _choice(data: dict, key: str, choices: tuple, where: str) -> list[str]:
+    # type check too: in Python True == 1, so `True in (1, 2)` would pass
+    if key in data and not any(type(data[key]) is type(c) and data[key] == c for c in choices):
+        return [f"{where}: '{key}' must be one of {', '.join(map(str, choices))}"]
+    return []
+
+
+def parse_project(data) -> Project:
+    errors = _check_keys(
+        data, {"schema", "name", "chip", "clock", "pins", "peripherals"}, {"schema", "name", "chip"}, "project"
+    )
+    if errors:
+        raise Stm8GenError(*errors)
+    errors += _choice(data, "schema", (SCHEMA,), "project")
+    if not isinstance(data["name"], str) or not re.fullmatch(r"[A-Za-z0-9_-]+", data["name"]):
+        errors.append("project: 'name' may only contain letters, digits, '-' and '_'")
+    if not isinstance(data["chip"], str):
+        errors.append("project: 'chip' must be a string")
+
+    clock = data.get("clock", {})
+    clock_errors = _check_keys(clock, {"source", "hse_hz", "hsi_div", "cpu_div"}, set(), "clock")
+    if not clock_errors:
+        clock_errors += _choice(clock, "source", CLOCK_SOURCES, "clock")
+        clock_errors += _choice(clock, "hsi_div", (1, 2, 4, 8), "clock")
+        clock_errors += _choice(clock, "cpu_div", (1, 2, 4, 8, 16, 32, 64, 128), "clock")
+        if "hse_hz" in clock and type(clock["hse_hz"]) is not int:
+            clock_errors.append("clock: 'hse_hz' must be an integer")
+    errors += clock_errors
+
+    pins = data.get("pins", {})
+    if not isinstance(pins, dict):
+        errors.append("pins: expected an object")
+        pins = {}
+    for name, cfg in pins.items():
+        where = f"pin {name}"
+        pin_errors = _check_keys(cfg, {"mode", "label", "initial", "speed"}, {"mode"}, where)
+        if not pin_errors:
+            pin_errors += _choice(cfg, "mode", PIN_MODES, where)
+            pin_errors += _choice(cfg, "initial", ("low", "high"), where)
+            pin_errors += _choice(cfg, "speed", ("slow", "fast"), where)
+            label = cfg.get("label")
+            if label is not None and not (
+                isinstance(label, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", label)
+            ):
+                pin_errors.append(f"{where}: 'label' must look like LED or STATUS_LED")
+            if str(cfg["mode"]).startswith("input"):
+                pin_errors += [
+                    f"{where}: '{k}' only applies to outputs" for k in ("initial", "speed") if k in cfg
+                ]
+        errors += pin_errors
+
+    peripherals = data.get("peripherals", {})
+    tim4 = uart1 = None
+    peripheral_errors = _check_keys(peripherals, {"TIM4", "UART1"}, set(), "peripherals")
+    if not peripheral_errors:
+        if "TIM4" in peripherals:
+            tim4 = peripherals["TIM4"]
+            tim4_errors = _check_keys(tim4, {"mode"}, {"mode"}, "TIM4")
+            peripheral_errors += tim4_errors or _choice(tim4, "mode", ("tick-1ms",), "TIM4")
+        if "UART1" in peripherals:
+            uart1 = peripherals["UART1"]
+            uart_errors = _check_keys(uart1, {"baud"}, {"baud"}, "UART1")
+            if not uart_errors and (type(uart1["baud"]) is not int or uart1["baud"] <= 0):
+                uart_errors = ["UART1: 'baud' must be a positive integer"]
+            peripheral_errors += uart_errors
+    errors += peripheral_errors
+
+    if errors:
+        raise Stm8GenError(*errors)
+    return Project(
+        name=data["name"],
+        chip=data["chip"],
+        clock=ClockConfig(**clock),
+        pins={name: PinConfig(**cfg) for name, cfg in pins.items()},
+        tick=tim4 is not None,
+        uart1=Uart1Config(**uart1) if uart1 else None,
+    )
+
+
+def project_to_dict(project: Project) -> dict:
+    """The inverse of parse_project; settings at their default are left out for pins."""
+    clock = project.clock
+    data = {
+        "schema": SCHEMA,
+        "name": project.name,
+        "chip": project.chip,
+        "clock": {"source": clock.source},
+        "pins": {},
+    }
+    if clock.hse_hz is not None:
+        data["clock"]["hse_hz"] = clock.hse_hz
+    if clock.source == "hsi":
+        data["clock"]["hsi_div"] = clock.hsi_div
+    data["clock"]["cpu_div"] = clock.cpu_div
+    for name, cfg in sorted(project.pins.items()):
+        pin = {"label": cfg.label} if cfg.label else {}
+        pin["mode"] = cfg.mode
+        if cfg.is_output and cfg.initial != "low":
+            pin["initial"] = cfg.initial
+        if cfg.is_output and cfg.speed != "slow":
+            pin["speed"] = cfg.speed
+        data["pins"][name] = pin
+    peripherals = {}
+    if project.tick:
+        peripherals["TIM4"] = {"mode": "tick-1ms"}
+    if project.uart1:
+        peripherals["UART1"] = {"baud": project.uart1.baud}
+    if peripherals:
+        data["peripherals"] = peripherals
+    return data
+
+
+def save_project(project: Project, path: Path) -> None:
+    data = project_to_dict(project)
+    parse_project(data)  # never write a file that cannot be opened again
+    try:
+        path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
+    except OSError as exc:
+        raise Stm8GenError(f"cannot write {path}: {exc}") from exc
+
+
+def _no_duplicates(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise Stm8GenError(f"'{key}' is defined twice in the project file")
+        result[key] = value
+    return result
+
+
+def load_project(path: Path) -> Project:
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        data = json.loads(text, object_pairs_hook=_no_duplicates)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise Stm8GenError(f"cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise Stm8GenError(f"{path}:{exc.lineno}: invalid JSON: {exc.msg}") from exc
+    return parse_project(data)

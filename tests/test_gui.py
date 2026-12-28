@@ -1,0 +1,182 @@
+import os
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+try:
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from stm8gen.gui import main_window
+    from stm8gen.gui.main_window import MainWindow
+except ImportError as exc:
+    raise unittest.SkipTest(f"PySide6 not installed: {exc}")
+
+from stm8gen.core.errors import Stm8GenError
+from stm8gen.core.project import load_project
+from stm8gen.toolchain.sdcc import BuildResult, Diagnostic
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "blink" / "blink.json"
+app = QApplication.instance() or QApplication([])
+
+
+def pick(combo, data):
+    """Choose an entry the way a user does."""
+    index = combo.findData(data)
+    assert combo.model().item(index).isEnabled(), f"{data} is disabled"
+    combo.setCurrentIndex(index)
+    combo.activated.emit(index)
+
+
+class GuiTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.window = MainWindow()
+        self.window.show()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.window.setWindowModified(False)
+        self.window.close()
+
+    def open_example(self):
+        path = self.dir / "blink.json"
+        shutil.copy(EXAMPLE, path)
+        self.assertTrue(self.window.open_path(path))
+        return path
+
+    def click_pin(self, name):
+        view = self.window.chip_view
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, pos=QPointF(view.pin_rect(name).center()).toPoint())
+
+    def problems(self):
+        view = self.window.problems
+        return "\n".join(view.item(i).text() for i in range(view.count()))
+
+    def wait(self):
+        deadline = time.monotonic() + 5
+        while self.window.busy and time.monotonic() < deadline:
+            QTest.qWait(5)
+        self.assertFalse(self.window.busy)
+
+    def test_opening_does_not_modify(self):
+        path = self.open_example()
+        self.assertFalse(self.window.isWindowModified())
+        self.assertEqual(self.problems(), "")
+        self.assertTrue(self.window.save())
+        self.assertEqual(load_project(path), load_project(EXAMPLE))
+
+    def test_configure_a_pin(self):
+        self.click_pin("PC3")
+        panel = self.window.pin_panel
+        self.assertEqual(panel.pin, "PC3")
+        pick(panel.mode, "output-pp")
+        panel.label.setText("relay")
+        panel.label.editingFinished.emit()
+        pick(panel.initial, "high")
+        pick(panel.speed, "fast")
+        cfg = self.window.project.pins["PC3"]
+        self.assertEqual((cfg.mode, cfg.label, cfg.initial, cfg.speed), ("output-pp", "RELAY", "high", "fast"))
+        self.assertTrue(self.window.isWindowModified())
+        self.assertIn("RELAY_TOGGLE", self.window.previews["board.h"].toPlainText())
+        pick(panel.mode, None)
+        self.assertEqual(self.window.project.pins, {})
+
+    def test_impossible_modes_are_disabled(self):
+        self.click_pin("PB5")
+        mode = self.window.pin_panel.mode
+        enabled = {mode.itemData(i) for i in range(mode.count()) if mode.model().item(i).isEnabled()}
+        self.assertEqual(enabled, {None, "input-floating", "output-od"})
+
+    def test_all_pins_are_clickable(self):
+        for name in self.window.chip.pins:
+            self.click_pin(name)
+            self.assertEqual(self.window.pin_panel.pin, name)
+
+    def test_conflict_is_shown_and_can_be_fixed(self):
+        self.click_pin("PD5")
+        pick(self.window.pin_panel.mode, "output-pp")
+        self.window.peripheral_panel.uart.click()
+        self.assertIn("pin PD5: already used by UART1_TX", self.problems())
+        self.assertEqual(self.window.chip_view._states["PD5"].kind, "conflict")
+        self.window.problems.itemActivated.emit(self.window.problems.item(0))
+        pick(self.window.pin_panel.mode, None)
+        self.assertEqual(self.problems(), "")
+        self.assertEqual(self.window.chip_view._states["PD5"].kind, "peripheral")
+
+    def test_clock(self):
+        panel = self.window.clock_panel
+        pick(panel.hsi_div, 8)
+        self.assertEqual(panel.cpu.text(), "2 MHz")
+        pick(panel.source, "hse-crystal")
+        self.assertEqual((self.window.project.clock.hsi_div, self.window.project.clock.hse_hz), (1, 8_000_000))
+        self.assertEqual(self.problems(), "")
+        panel.hse.setValue(500_000)
+        self.assertIn("hse_hz", self.problems())
+        pick(panel.source, "hsi")
+        self.assertIsNone(self.window.project.clock.hse_hz)
+        self.assertEqual(self.problems(), "")
+
+    def test_save_takes_over_unfinished_typing(self):
+        path = self.open_example()
+        self.click_pin("PB5")
+        self.window.pin_panel.label.setText("lamp")  # focus is still in the field
+        self.assertTrue(self.window.save())
+        self.assertEqual(load_project(path).pins["PB5"].label, "LAMP")
+
+    def test_new_project_is_named_after_its_file(self):
+        target = self.dir / "My board ü.json"
+        with mock.patch.object(main_window.QFileDialog, "getSaveFileName", return_value=(str(target), "")):
+            self.window.start("generate")
+        self.assertEqual(load_project(target).name, "My-board")
+        self.assertTrue((self.dir / "board.c").is_file())
+
+    def test_generate_reports_foreign_files(self):
+        self.open_example()
+        (self.dir / "main.c").write_text("int main;\n")
+        self.window.start("generate")
+        self.assertIn("no USER CODE blocks", self.problems())
+        self.assertFalse((self.dir / "board.c").exists())
+
+    def test_cancel_keeps_the_project(self):
+        self.open_example()
+        self.window.setWindowModified(True)
+        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+            self.window.new()
+            self.assertFalse(self.window.close())
+        self.assertIn("PB5", self.window.project.pins)
+
+    def test_failed_build_is_not_flashed(self):
+        self.open_example()
+        failed = BuildResult(False, "text", [Diagnostic("error", "bad", "main.c", 3)])
+        with mock.patch.object(main_window, "build", return_value=failed), \
+             mock.patch.object(main_window, "flash") as flash:
+            self.window.start("flash")
+            self.assertFalse(self.window.close())  # not while busy
+            self.wait()
+        flash.assert_not_called()
+        self.assertIn("main.c:3: error: bad", self.problems())
+        self.assertTrue(self.window.build_action.isEnabled())
+
+    def test_flash(self):
+        self.open_example()
+        hex_path = self.dir / "x.hex"
+        with mock.patch.object(main_window, "build", return_value=BuildResult(True, "", [], hex_path, 100)), \
+             mock.patch.object(main_window, "flash", side_effect=["fine", Stm8GenError("the chip does not answer")]) as flash:
+            self.window.start("flash")
+            self.wait()
+            self.assertIn("programmed and verified", self.window.statusBar().currentMessage())
+            self.window.start("flash")
+            self.wait()
+        flash.assert_called_with(hex_path, self.window.chip)
+        self.assertIn("does not answer", self.problems())
+
+
+if __name__ == "__main__":
+    unittest.main()

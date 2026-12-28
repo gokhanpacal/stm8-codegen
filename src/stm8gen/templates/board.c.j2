@@ -1,0 +1,113 @@
+/* {{ mark }}. Do not edit: changes are overwritten. */
+#include "board.h"
+
+static void clock_init(void)
+{
+{% if project.clock.source != "hsi" %}
+    CLK_ECKR |= 0x01;                 /* HSEEN */
+    while (!(CLK_ECKR & 0x02)) { }    /* wait for HSERDY */
+    CLK_SWCR |= 0x02;                 /* SWEN */
+    CLK_SWR = 0xB4;                   /* select HSE */
+    while (CLK_CMSR != 0xB4) { }      /* wait for the switch */
+{% endif %}
+    CLK_CKDIVR = {{ clock.ckdivr | hex2 }};                /* fMASTER {{ clock.f_master }} Hz, fCPU {{ clock.f_cpu }} Hz */
+}
+{% if ports %}
+
+static void gpio_init(void)
+{
+{% for p in ports %}
+    /* Port {{ p.port }}: output level first, direction last, to avoid glitches */
+{% for reg, value in [("ODR", p.odr), ("CR1", p.cr1), ("CR2", p.cr2), ("DDR", p.ddr)] %}
+    P{{ p.port }}_{{ reg }} = (uint8_t)((P{{ p.port }}_{{ reg }} & {{ (255 - p.mask) | hex2 }}) | {{ value | hex2 }});
+{% endfor %}
+{% endfor %}
+}
+{% endif %}
+
+{% if tick %}
+static volatile uint32_t ticks;
+
+ISR(tim4_isr, {{ chip.irqs.TIM4_UPDATE }})
+{
+    TIM4_SR = 0x00;                   /* clear UIF */
+    ticks++;
+}
+
+static void tim4_init(void)
+{
+    TIM4_PSCR = {{ tick.pscr | hex2 }};                 /* fMASTER / {{ 2 ** tick.pscr }} */
+    TIM4_ARR = {{ tick.arr | hex2 }};                  /* {{ tick.arr + 1 }} counts */
+    TIM4_EGR = 0x01;                  /* load the prescaler now */
+    TIM4_SR = 0x00;                   /* loading it also set UIF */
+    TIM4_IER = 0x01;                  /* update interrupt */
+    TIM4_CR1 = 0x01;                  /* start */
+}
+
+uint32_t millis(void)
+{
+    uint32_t a, b;
+
+    /* A 32-bit read is not atomic: repeat until no tick came in between. */
+    do {
+        a = ticks;
+        b = ticks;
+    } while (a != b);
+    return a;
+}
+
+void delay_ms(uint16_t ms)
+{
+    uint32_t start = millis();
+
+    while (millis() - start < ms) { }
+}
+
+{% endif %}
+{% if baud %}
+static void uart1_init(void)
+{
+    UART1_BRR2 = {{ baud.brr2 | hex2 }};                /* BRR2 must be written before BRR1 */
+    UART1_BRR1 = {{ baud.brr1 | hex2 }};                /* {{ project.uart1.baud }} baud, {{ "%+.2f" | format(baud.error * 100) }}% off */
+    UART1_CR2 = 0x0C;                 /* TEN, REN */
+}
+
+void uart1_write(uint8_t byte)
+{
+    while (!(UART1_SR & 0x80)) { }    /* wait for TXE */
+    UART1_DR = byte;
+}
+
+void uart1_print(const char *text)
+{
+    while (*text) {
+        uart1_write((uint8_t)*text++);
+    }
+}
+
+uint8_t uart1_available(void)
+{
+    return (uint8_t)(UART1_SR & 0x20); /* RXNE */
+}
+
+uint8_t uart1_read(void)
+{
+    while (!(UART1_SR & 0x20)) { }    /* wait for RXNE */
+    return UART1_DR;
+}
+
+{% endif %}
+void board_init(void)
+{
+    clock_init();
+{% if ports %}
+    gpio_init();
+{% endif %}
+{% if baud %}
+    uart1_init();
+{% endif %}
+{% if tick %}
+    tim4_init();
+    ENABLE_INTERRUPTS();
+{% endif %}
+}

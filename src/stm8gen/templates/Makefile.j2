@@ -1,0 +1,22 @@
+# {{ mark }}. Do not edit: changes are overwritten.
+CC = sdcc
+CFLAGS = -mstm8 --std-c99 --opt-code-size
+LDFLAGS = -mstm8 --out-fmt-ihx
+TARGET = {{ project.name }}
+OBJS = main.rel $(filter-out main.rel,$(patsubst %.c,%.rel,$(wildcard *.c)))
+
+all: $(TARGET).ihx
+
+$(TARGET).ihx: $(OBJS)
+	$(CC) $(LDFLAGS) -o $@ $(OBJS)
+
+%.rel: %.c board.h {{ chip.header }}
+	$(CC) $(CFLAGS) -c $< -o $@
+
+flash: $(TARGET).ihx
+	stm8flash -c stlinkv2 -p {{ chip.flash_part }} -w $<
+
+clean:
+	rm -f *.rel *.asm *.lst *.rst *.sym *.map *.lk *.cdb *.ihx
+
+.PHONY: all flash clean

@@ -1,0 +1,307 @@
+import contextlib
+import itertools
+import io
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from stm8gen.cli import main
+from stm8gen.core.chip import load_chip
+from stm8gen.core.clock import compute_clock
+from stm8gen.core.errors import Stm8GenError
+from stm8gen.core.generate import generate, port_setups, write_files
+from stm8gen.core.peripherals import compute_baud, compute_tick
+from stm8gen.core.project import load_project, parse_project, project_to_dict
+
+CHIP = load_chip("STM8S103F3P6")
+
+
+def project(pins=None, peripherals=None, **clock):
+    return parse_project(
+        {"schema": 1, "name": "t", "chip": "STM8S103F3P6", "clock": clock,
+         "pins": pins or {}, "peripherals": peripherals or {}}
+    )
+
+
+TICK = {"TIM4": {"mode": "tick-1ms"}}
+UART = {"UART1": {"baud": 115200}}
+
+
+# Covers every clock source and every pin mode
+CONFIGS = {
+    "empty": project(),
+    "hsi": project(
+        {
+            "PB5": {"label": "LED", "mode": "output-od", "initial": "high"},
+            "PD3": {"label": "BUTTON", "mode": "input-pullup"},
+            "PC3": {"label": "OUT", "mode": "output-pp", "speed": "fast"},
+            "PA3": {"mode": "input-floating"},
+        }
+    ),
+    "tick": project(peripherals=TICK),
+    "uart": project(peripherals=UART),
+    "tick+uart": project({"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART}),
+    "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
+    "external": project(source="hse-external", hse_hz=16_000_000),
+}
+
+
+class TempDirCase(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+
+
+class ChipTest(unittest.TestCase):
+    def test_tssop20_is_complete(self):
+        self.assertEqual(sorted(p.number for p in CHIP.pins.values()), list(range(1, 21)))
+        self.assertEqual(sum(p.kind == "io" for p in CHIP.pins.values()), 16)
+
+    def test_register_addresses(self):
+        # spot checks against DS6120 Rev 15
+        for name, address in {"PA_ODR": 0x5000, "PB_ODR": 0x5005, "PC_CR1": 0x500D,
+                              "PD_CR2": 0x5013, "CLK_CKDIVR": 0x50C6}.items():
+            self.assertEqual(CHIP.registers[name], address)
+
+
+class ClockTest(unittest.TestCase):
+    def test_values(self):
+        for cfg, expected in [
+            (dict(), (16_000_000, 16_000_000, 0x00)),
+            (dict(hsi_div=8), (2_000_000, 2_000_000, 0x18)),  # the reset value
+            (dict(hsi_div=2, cpu_div=128), (8_000_000, 62_500, 0x0F)),
+            (dict(source="hse-crystal", hse_hz=8_000_000, cpu_div=2), (8_000_000, 4_000_000, 0x01)),
+        ]:
+            with self.subTest(cfg):
+                tree = compute_clock(CHIP, project(**cfg).clock)
+                self.assertEqual((tree.f_master, tree.f_cpu, tree.ckdivr), expected)
+
+
+class ValidationTest(unittest.TestCase):
+    def assertRejected(self, text, make):
+        with self.assertRaises(Stm8GenError) as caught:
+            generate(make())
+        self.assertIn(text, str(caught.exception))
+
+    def test_pin_rules(self):
+        for text, pins in [
+            ("true open-drain", {"PB5": {"mode": "output-pp"}}),
+            ("no internal pull-up", {"PB4": {"mode": "input-pullup"}}),
+            ("fast output", {"PA1": {"mode": "output-pp", "speed": "fast"}}),
+            ("SWIM", {"PD1": {"mode": "output-pp"}}),
+            ("not an I/O pin", {"PC0": {"mode": "output-pp"}}),
+            ("not an I/O pin", {"VDD": {"mode": "output-pp"}}),
+            ("already used by PA3", {"PA3": {"mode": "input-floating", "label": "X"},
+                                     "PC3": {"mode": "input-floating", "label": "X"}}),
+            ("only applies to outputs", {"PA3": {"mode": "input-floating", "initial": "high"}}),
+            ("must look like", {"PA3": {"mode": "input-floating", "label": "led"}}),
+            ("must be one of", {"PA3": {"mode": "output"}}),
+            ("unknown key", {"PA3": {"mode": "input-floating", "pull": 1}}),
+        ]:
+            with self.subTest(text, pins=pins):
+                self.assertRejected(text, lambda: project(pins))
+
+    def test_clock_rules(self):
+        for text, cfg in [
+            ("required", dict(source="hse-crystal")),
+            ("between", dict(source="hse-crystal", hse_hz=20_000_000)),
+            ("no effect", dict(hse_hz=8_000_000)),
+            ("only applies", dict(source="hse-crystal", hse_hz=8_000_000, hsi_div=2)),
+            ("must be one of", dict(hsi_div=3)),
+            ("must be one of", dict(cpu_div=True)),
+        ]:
+            with self.subTest(text, cfg=cfg):
+                self.assertRejected(text, lambda: project(**cfg))
+
+    def test_hse_claims_its_pins(self):
+        pins = {"PA2": {"mode": "output-pp"}}
+        self.assertRejected("crystal", lambda: project(pins, source="hse-crystal", hse_hz=8_000_000))
+        result = generate(project(pins, source="hse-external", hse_hz=8_000_000))
+        self.assertIn("EXTCLK", result.warnings[0])
+
+
+class PeripheralTest(unittest.TestCase):
+    def test_tick(self):
+        for f_master, expected in [
+            (16_000_000, (6, 249)), (8_000_000, (5, 249)), (2_000_000, (3, 249)), (1_000_000, (2, 249)),
+        ]:
+            tick = compute_tick(f_master)
+            self.assertEqual((tick.pscr, tick.arr, tick.error), (*expected, 0))
+        self.assertAlmostEqual(compute_tick(11_059_200).error, 0, delta=0.005)
+        self.assertIsNone(compute_tick(1000))
+
+    def test_baud(self):
+        # 16 MHz: 9600 -> 1667 = 0x683, 115200 -> 139 = 0x8B
+        for baud, brr1, brr2 in [(9600, 0x68, 0x03), (115200, 0x08, 0x0B)]:
+            got = compute_baud(16_000_000, baud)
+            self.assertEqual((got.brr1, got.brr2), (brr1, brr2))
+        # div 0xD055 uses all four nibbles
+        got = compute_baud(16_000_000, 300)
+        self.assertEqual((got.brr1, got.brr2), (0x05, 0xD5))
+        self.assertIsNone(compute_baud(16_000_000, 2_000_000))
+        self.assertIsNone(compute_baud(16_000_000, 100))
+
+    def test_rejected(self):
+        for text, make in [
+            ("UART1_TX", lambda: project({"PD5": {"mode": "output-pp"}}, UART)),
+            ("UART1_RX", lambda: project({"PD6": {"mode": "input-pullup"}}, UART)),
+            ("off with this clock", lambda: project(peripherals={"UART1": {"baud": 121_000}}, hsi_div=8)),
+            ("out of range", lambda: project(peripherals={"UART1": {"baud": 2_000_000}})),
+            ("positive integer", lambda: project(peripherals={"UART1": {"baud": True}})),
+            ("at least 200000 Hz", lambda: project(peripherals=TICK, cpu_div=128)),
+            ("must be one of", lambda: project(peripherals={"TIM4": {"mode": "pwm"}})),
+            ("unknown key", lambda: project(peripherals={"TIM5": {}})),
+        ]:
+            with self.subTest(text):
+                with self.assertRaises(Stm8GenError) as caught:
+                    generate(make())
+                self.assertIn(text, str(caught.exception))
+
+    def test_inexact_clock_warns(self):
+        cfg = project(peripherals={**TICK, "UART1": {"baud": 9600}}, source="hse-crystal", hse_hz=1_234_567)
+        self.assertIn("TIM4", generate(cfg).warnings[0])
+
+    def test_baud_near_the_limit_warns(self):
+        self.assertIn("UART1: 115200 baud is +2.12%", generate(project(peripherals=UART, hsi_div=8)).warnings[0])
+
+    def test_uart_pins(self):
+        (port,) = port_setups(CONFIGS["uart"], CHIP)
+        self.assertEqual((port.port, port.mask, port.odr, port.ddr, port.cr1), ("D", 0x60, 0x20, 0x20, 0x60))
+
+
+class GpioTest(unittest.TestCase):
+    def test_register_bits(self):
+        setups = {s.port: s for s in port_setups(CONFIGS["hsi"], CHIP)}
+        bits = lambda s: (s.mask, s.odr, s.ddr, s.cr1, s.cr2)
+        self.assertEqual(bits(setups["A"]), (0x08, 0, 0, 0, 0))
+        self.assertEqual(bits(setups["B"]), (0x20, 0x20, 0x20, 0, 0))
+        self.assertEqual(bits(setups["C"]), (0x08, 0, 0x08, 0x08, 0x08))
+        self.assertEqual(bits(setups["D"]), (0x08, 0, 0, 0x08, 0))
+
+
+class WriteTest(TempDirCase):
+    def test_user_code_survives(self):
+        write_files(generate(CONFIGS["empty"]).files, self.dir)
+        main_c = self.dir / "main.c"
+        edited = main_c.read_text(encoding="utf-8").replace(
+            "/* USER CODE BEGIN loop */\n", "/* USER CODE BEGIN loop */\n        work(); /* ışık */\n"
+        )
+        main_c.write_text(edited, encoding="utf-8", newline="\n")
+        self.assertNotIn("main.c", write_files(generate(CONFIGS["hsi"]).files, self.dir))
+        self.assertEqual(main_c.read_text(encoding="utf-8"), edited)
+        self.assertEqual(write_files(generate(CONFIGS["hsi"]).files, self.dir), [])
+
+    def assertNothingWritten(self, name, content):
+        (self.dir / name).write_text(content, encoding="utf-8")
+        with self.assertRaises(Stm8GenError):
+            write_files(generate(CONFIGS["hsi"]).files, self.dir)
+        self.assertEqual([p.name for p in self.dir.iterdir()], [name])
+        self.assertEqual((self.dir / name).read_text(encoding="utf-8"), content)
+
+    def test_refuses_foreign_makefile(self):
+        self.assertNothingWritten("Makefile", "all:\n")
+
+    def test_refuses_foreign_main(self):
+        self.assertNothingWritten("main.c", "int main(void) {}\n")
+
+    def test_refuses_broken_markers(self):
+        self.assertNothingWritten("main.c", "/* USER CODE BEGIN loop */\nx();\n")
+
+    def test_refuses_to_drop_a_block(self):
+        self.assertNothingWritten("main.c", "/* USER CODE BEGIN gone */\nx();\n/* USER CODE END gone */\n")
+
+
+class CliTest(TempDirCase):
+    def run_cli(self, text):
+        path = self.dir / "p.json"
+        path.write_text(text, encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            return main(["generate", str(path)]), err.getvalue()
+
+    def test_errors_are_readable(self):
+        self.assertIn("invalid JSON", self.run_cli("{")[1])
+        self.assertIn("defined twice", self.run_cli('{"a": 1, "a": 2}')[1])
+        code, err = self.run_cli(json.dumps({"schema": 1, "name": "x", "chip": "nope"}))
+        self.assertEqual(code, 1)
+        self.assertIn("unknown chip", err)
+
+
+class ExampleTest(unittest.TestCase):
+    def test_saving_keeps_everything(self):
+        for name, cfg in CONFIGS.items():
+            with self.subTest(name):
+                self.assertEqual(parse_project(project_to_dict(cfg)), cfg)
+
+    def test_examples_are_valid(self):
+        paths = list((Path(__file__).parents[1] / "examples").glob("*/*.json"))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(path.name):
+                generate(load_project(path))
+
+
+class CompileTest(TempDirCase):
+    """Compiles every config, using every label macro and board function."""
+
+    CALLS = ["delay_ms(1)", "millis()", "uart1_write(1)", 'uart1_print("x")', "uart1_available()", "uart1_read()"]
+
+    def build(self, name, compile_one, link):
+        out = self.dir / name
+        files = generate(CONFIGS[name]).files
+        header = files["board.h"]
+        calls = re.findall(r"#define (\w+_(?:READ|HIGH|LOW|TOGGLE)\(\))", header)
+        calls += [c for c in self.CALLS if f" {c.split('(')[0]}(" in header]
+        files["main.c"] = files["main.c"].replace(
+            "/* USER CODE BEGIN loop */\n",
+            "/* USER CODE BEGIN loop */\n" + "".join(f"(void)({c});\n" if c != "delay_ms(1)" and "write" not in c
+                                                      and "print" not in c else f"{c};\n" for c in calls))
+        write_files(files, out)
+        output = ""
+        for command in [compile_one("main.c"), compile_one("board.c"), *link]:
+            run = subprocess.run(command, cwd=out, capture_output=True, text=True)
+            output += run.stdout + run.stderr
+            if run.returncode:
+                return f"exit {run.returncode}: {output}"
+        return output if "warning" in output.lower() else ""
+
+    def compile_all(self, compile_one, link=()):
+        with ThreadPoolExecutor(4) as pool:
+            jobs = zip(CONFIGS, pool.map(self.build, CONFIGS, itertools.repeat(compile_one), itertools.repeat(link)))
+            for name, problem in jobs:
+                with self.subTest(name):
+                    self.assertEqual(problem, "")
+
+    @unittest.skipUnless(shutil.which("sdcc"), "sdcc not installed")
+    def test_sdcc(self):
+        flags = ["sdcc", "-mstm8", "--std-c99", "--opt-code-size"]
+        self.compile_all(
+            lambda f: flags + ["-c", f],
+            [["sdcc", "-mstm8", "--out-fmt-ihx", "--code-size", "8192", "-o", "t.ihx", "main.rel", "board.rel"]],
+        )
+        # the linker must have put the TIM4 handler in vector 23 (0x8064)
+        for name, cfg in CONFIGS.items():
+            if cfg.tick:
+                image = {}
+                for line in (self.dir / name / "t.ihx").read_text().split():
+                    raw = bytes.fromhex(line[1:])
+                    if raw[3] == 0:
+                        image.update(enumerate(raw[4:4 + raw[0]], raw[1] << 8 | raw[2]))
+                target = int.from_bytes(bytes(image[0x8065 + i] for i in range(3)), "big")
+                symbols = (self.dir / name / "t.map").read_text()
+                self.assertEqual(image[0x8064], 0x82)
+                self.assertRegex(symbols, rf"0*{target:X}\s+_tim4_isr")
+
+    @unittest.skipUnless(shutil.which("cxstm8"), "COSMIC cxstm8 not installed")
+    def test_cosmic(self):
+        self.compile_all(lambda f: ["cxstm8", f])
+
+
+if __name__ == "__main__":
+    unittest.main()

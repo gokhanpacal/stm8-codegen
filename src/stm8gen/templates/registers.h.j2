@@ -1,0 +1,12 @@
+/* {{ mark }}. Do not edit: changes are overwritten. */
+/* {{ chip.name }} register addresses */
+#ifndef STM8GEN_REGISTERS_H
+#define STM8GEN_REGISTERS_H
+
+#include <stdint.h>
+
+{% for name, address in chip.registers.items() %}
+#define {{ "%-12s" | format(name) }} (*(volatile uint8_t *){{ address | hex4 }})
+{% endfor %}
+
+#endif
