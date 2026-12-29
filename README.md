@@ -28,7 +28,7 @@ Early, but it runs on real hardware.
 | External clock (HSE) | yes | not yet |
 | GPIO | yes | outputs, and an input with pull-up |
 | 1 ms tick: `millis()`, `delay_ms()` (TIM4) | yes | yes |
-| UART1 with receive buffer | yes | internal loopback at 115200 baud; not yet through the pins |
+| UART1 with receive buffer | yes | echo to a PC at 115200 baud |
 | PWM on three channels (TIM2) | yes | 1 kHz, 0 to 100% |
 | ADC, 10-bit, five inputs | yes | 0 V and 3.3 V on AIN3; other inputs and mid-scale not yet |
 | Pin interrupts | yes | rising and falling edges on PD3 |
@@ -135,7 +135,8 @@ What you get in C:
 | `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()`, `uart1_overflow()` |
 
 Received bytes wait in the buffer until you read them. `uart1_overflow()` tells you if it was full and
-bytes were lost. With `rx_buffer` 0, read each byte before the next one arrives.
+bytes were lost. The buffer covers bursts, not a stream that stays faster than your program: the internal
+clock can be 1% off, so echoing thousands of bytes without a pause will eventually lose some. With `rx_buffer` 0, read each byte before the next one arrives.
 You get a warning when the tick or baud rate is not exact enough, and an error when the baud rate
 would be more than 2.5% off.
 
