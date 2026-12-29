@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "name": "i2c-scan",
+  "chip": "STM8S103F3P6",
+  "clock": { "source": "hsi", "hsi_div": 1, "cpu_div": 1 },
+  "peripherals": {
+    "I2C": { "speed_hz": 100000 },
+    "TIM4": { "mode": "tick-1ms" },
+    "UART1": { "baud": 115200 }
+  }
+}

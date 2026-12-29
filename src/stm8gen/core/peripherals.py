@@ -1,4 +1,4 @@
-"""TIM4 tick, UART1 baud rate and TIM2 PWM and ADC clock arithmetic (RM0016)."""
+"""TIM4 tick, UART1 baud rate and TIM2 PWM, ADC and I2C clock arithmetic (RM0016)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ TICK_HZ = 1000
 MIN_CYCLES_PER_TICK = 200
 BAUD_WARN = 0.01
 BAUD_MAX = 0.025
+I2C_MIN_MASTER = {100_000: 1_000_000, 400_000: 8_000_000}  # bus speed: slowest fMASTER (DS6120 table 44)
+I2C_TIMEOUT_MS = 10
 ADC_DIVIDERS = (2, 3, 4, 6, 8, 10, 12, 18)  # index is SPSEL
 ADC_WAKEUP_US = 7
 PWM_MIN_COUNTS = 10
@@ -66,6 +68,28 @@ def compute_adc_clock(f_master: int, min_hz: int, max_hz: int) -> AdcClock | Non
         if hz <= max_hz:
             return AdcClock(spsel, divider, hz) if hz >= min_hz else None
     return None
+
+
+@dataclass(frozen=True)
+class I2cTiming:
+    freqr: int
+    ccr: int
+    triser: int
+    fast: bool
+    hz: float
+
+
+def compute_i2c(f_master: int, speed_hz: int) -> I2cTiming | None:
+    """Fastest bus clock that is not above speed_hz, or None if fMASTER is too slow."""
+    if f_master < I2C_MIN_MASTER[speed_hz]:
+        return None
+    fast = speed_hz > 100_000
+    clocks = 3 if fast else 2  # SCL is low for 2 of 3 parts in fast mode, 1 of 2 in standard mode
+    ccr = -(-f_master // (clocks * speed_hz))
+    freqr = -(-f_master // 1_000_000)
+    # longest allowed rise time: 300 ns in fast mode, 1000 ns in standard mode
+    triser = (freqr * 300 // 1000 if fast else freqr) + 1
+    return I2cTiming(freqr, ccr, triser, fast, f_master / (clocks * ccr))
 
 
 def compute_tick(f_master: int) -> Tick | None:

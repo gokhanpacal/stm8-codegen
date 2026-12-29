@@ -15,7 +15,7 @@ from stm8gen.core.chip import load_chip
 from stm8gen.core.clock import compute_clock
 from stm8gen.core.errors import Stm8GenError
 from stm8gen.core.generate import generate, port_interrupts, port_setups, write_files
-from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_pwm, compute_tick
+from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
 
 CHIP = load_chip("STM8S103F3P6")
@@ -73,6 +73,10 @@ CONFIGS = {
         }
     ),
     "interrupt+tick": project({"PD3": {"mode": "input-pullup", "interrupt": "falling"}}, TICK),
+    "i2c": project(peripherals={"I2C": {"speed_hz": 100_000}}),
+    "i2c-fast": project({"PC3": {"label": "LED", "mode": "output-pp"}},
+                        {"I2C": {"speed_hz": 400_000}, **TICK, **UART, **ADC, **pwm(CH1=5)}),
+    "i2c-slow": project(peripherals={"I2C": {"speed_hz": 100_000}}, hsi_div=8, cpu_div=128),
     "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
     "external": project(source="hse-external", hse_hz=16_000_000),
 }
@@ -203,6 +207,23 @@ class PeripheralTest(unittest.TestCase):
     def test_few_pwm_steps_warn(self):
         self.assertIn("only 80 duty steps", generate(project(peripherals=pwm(200_000, CH1=50))).warnings[0])
 
+    def test_i2c_timing(self):
+        for f_master, speed, expected in [
+            (16_000_000, 100_000, (16, 80, 17, False)),
+            (16_000_000, 400_000, (16, 14, 5, True)),
+            (8_000_000, 400_000, (8, 7, 3, True)),
+            (1_000_000, 100_000, (1, 5, 2, False)),
+            (11_059_200, 100_000, (12, 56, 13, False)),
+        ]:
+            got = compute_i2c(f_master, speed)
+            self.assertEqual((got.freqr, got.ccr, got.triser, got.fast), expected)
+            self.assertLessEqual(got.hz, speed)
+            self.assertGreater(got.hz, speed * 0.9)
+        self.assertIsNone(compute_i2c(4_000_000, 400_000))
+        self.assertIn("I2C_CCRH = 0x80", generate(CONFIGS["i2c-fast"]).files["board.c"])
+        (port,) = port_setups(CONFIGS["i2c"], CHIP)
+        self.assertEqual((port.port, port.mask, port.odr, port.ddr, port.cr1), ("B", 0x30, 0x30, 0x30, 0))
+
     def test_adc_clock(self):
         for f_master, expected in [
             (16_000_000, (2, 4, 4e6)), (10_000_000, (1, 3, 10e6 / 3)), (8_000_000, (0, 2, 4e6)), (2_000_000, (0, 2, 1e6)),
@@ -248,6 +269,9 @@ class PeripheralTest(unittest.TestCase):
             ("at least 200000 Hz", lambda: project(peripherals=TICK, cpu_div=128)),
             ("must be one of", lambda: project(peripherals={"TIM4": {"mode": "pwm"}})),
             ("must be one of", lambda: project(peripherals={"UART1": {"baud": 9600, "rx_buffer": 20}})),
+            ("must be one of", lambda: project(peripherals={"I2C": {"speed_hz": 1000}})),
+            ("at least 8000000 Hz", lambda: project(peripherals={"I2C": {"speed_hz": 400_000}}, hsi_div=4)),
+            ("already used by I2C_SDA", lambda: project({"PB5": {"mode": "output-od"}}, {"I2C": {"speed_hz": 100_000}})),
             ("unknown key", lambda: project(peripherals={"TIM5": {}})),
         ]:
             with self.subTest(text):
@@ -373,7 +397,7 @@ class CompileTest(TempDirCase):
 
     # called as statements, and used as values
     ACTIONS = ["delay_ms(1)", "uart1_write(1)", 'uart1_print("x")'] + [f"pwm_ch{n}_set(PWM_PERIOD / 4)" for n in (1, 2, 3)]
-    VALUES = ["adc_read(2)", "millis()", "uart1_available()", "uart1_overflow()", "uart1_read()"]
+    VALUES = ["i2c_write(1, 0, 0)", "i2c_read(1, 0, 1)", "i2c_write_read(1, 0, 1, 0, 2)", "adc_read(2)", "millis()", "uart1_available()", "uart1_overflow()", "uart1_read()"]
 
     def build(self, name, compile_one, link):
         out = self.dir / name
@@ -408,6 +432,16 @@ class CompileTest(TempDirCase):
             lambda f: flags + ["-c", f],
             [["sdcc", "-mstm8", "--out-fmt-ihx", "--code-size", "8192", "-o", "t.ihx", "main.rel", "board.rel"]],
         )
+        for name, cfg in CONFIGS.items():
+            if cfg.i2c_hz:  # the compiler must not move these register accesses out of the protected parts
+                asm = (self.dir / name / "board.asm").read_text()
+                code = asm[asm.index("_i2c_receive:"):asm.index("_i2c_write_read:")]
+                code = re.sub(r";.*", "", code)
+                parts = [re.findall("0x52(?:11|16|19)", p) for p in re.findall(r"\bsim\b(.*?)\brim\b", code, re.S)]
+                self.assertEqual(
+                    parts,
+                    [["0x5219", "0x5211", "0x5211"], ["0x5211", "0x5216"], ["0x5216", "0x5211", "0x5216"]],
+                )
         # the linker must have put each handler in its vector
         for name, cfg in CONFIGS.items():
             handlers = {f"port{i.port.lower()}_isr": i.irq for i in port_interrupts(cfg, CHIP)}

@@ -8,11 +8,13 @@ from .errors import Stm8GenError
 from .peripherals import (
     BAUD_MAX,
     BAUD_WARN,
+    I2C_MIN_MASTER,
     MIN_CYCLES_PER_TICK,
     PWM_WARN_COUNTS,
     TICK_HZ,
     compute_adc_clock,
     compute_baud,
+    compute_i2c,
     compute_pwm,
     compute_tick,
 )
@@ -36,6 +38,9 @@ def pin_users(project: Project, chip: Chip) -> dict[str, list[str]]:
     if project.pwm:
         for channel in sorted(project.pwm.channels):
             use(f"TIM2_{channel}", f"TIM2_{channel} (PWM)")
+    if project.i2c_hz:
+        for function in ("I2C_SCL", "I2C_SDA"):
+            use(function, function)
     for channel in project.adc:
         if channel in chip.adc_channels:
             use(channel, f"{channel} (ADC)")
@@ -85,6 +90,10 @@ def validate(project: Project, chip: Chip) -> list[str]:
                 warnings.append(f"TIM2: only {pwm.counts} duty steps at {pwm.frequency:.6g} Hz with this clock")
         if project.adc and not compute_adc_clock(tree.f_master, chip.adc_min_hz, chip.adc_max_hz):
             errors.append(f"ADC1: needs a peripheral clock of at least {2 * chip.adc_min_hz} Hz")
+        if project.i2c_hz and not compute_i2c(tree.f_master, project.i2c_hz):
+            errors.append(
+                f"I2C: {project.i2c_hz} Hz needs a peripheral clock of at least {I2C_MIN_MASTER[project.i2c_hz]} Hz"
+            )
         if project.uart1:
             baud = compute_baud(tree.f_master, project.uart1.baud)
             if baud is None:
