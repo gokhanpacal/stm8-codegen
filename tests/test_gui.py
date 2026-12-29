@@ -8,11 +8,11 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 try:
-    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtCore import QEvent, QPointF, QSettings, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
 
-    from stm8gen.gui import main_window
+    from stm8gen.gui import i18n, main_window, theme
     from stm8gen.gui.main_window import MainWindow
 except ImportError as exc:
     raise unittest.SkipTest(f"PySide6 not installed: {exc}")
@@ -37,6 +37,9 @@ class GuiTest(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
+        # not the settings of whoever runs the tests
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(self.dir / "settings"))
+        QSettings(QSettings.Format.IniFormat, QSettings.Scope.UserScope, "stm8gen", "stm8gen").setValue("language", "en")
         self.window = MainWindow()
         self.window.show()
         self.addCleanup(self.close)
@@ -44,6 +47,8 @@ class GuiTest(unittest.TestCase):
     def close(self):
         self.window.setWindowModified(False)
         self.window.close()
+        self.window.deleteLater()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def open_example(self):
         path = self.dir / "blink.json"
@@ -227,7 +232,7 @@ class GuiTest(unittest.TestCase):
     def test_cancel_keeps_the_project(self):
         self.open_example()
         self.window.setWindowModified(True)
-        with mock.patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Cancel):
+        with mock.patch.object(QMessageBox, "exec", return_value=QMessageBox.StandardButton.Cancel):
             self.window.new()
             self.assertFalse(self.window.close())
         self.assertIn("PB5", self.window.project.pins)
@@ -243,6 +248,68 @@ class GuiTest(unittest.TestCase):
         flash.assert_not_called()
         self.assertIn("main.c:3: error: bad", self.problems())
         self.assertTrue(self.window.build_action.isEnabled())
+
+    def test_themes(self):
+        for choice, expected in (("dark", theme.DARK), ("light", theme.LIGHT)):
+            self.window.set_theme(choice)
+            self.assertIs(theme.current, expected)
+            self.assertEqual(app.palette().window().color().name(), expected.window)
+        self.window.theme_button.click()
+        self.assertIs(theme.current, theme.DARK)
+        self.assertTrue(self.window.theme_actions["dark"].isChecked())
+        again = MainWindow()
+        self.addCleanup(again.close)
+        self.assertEqual(again.theme_choice, "dark")  # remembered
+
+    def test_changing_the_language_keeps_the_project(self):
+        self.open_example()
+        self.click_pin("PD5")
+        pick(self.window.pin_panel.mode, "output-pp")
+        self.window.peripheral_panel.uart.click()
+        self.assertTrue(self.window.peripheral_panel.sections["UART1"].is_open())
+        project = self.window.project
+        for code in i18n.LANGUAGES:
+            self.window.set_language(code)
+            app.processEvents()
+            self.assertIs(self.window.project, project)
+            self.assertTrue(self.window.isWindowModified())
+            self.assertEqual(self.window.pin_panel.pin, "PD5")
+            self.assertTrue(self.window.peripheral_panel.sections["UART1"].is_open())
+            self.assertIn("UART1_TX", self.problems())
+            if code != "en":
+                self.assertNotIn("already used", self.problems())
+        self.window.set_language("tr")
+        self.assertEqual(self.problems(), "hata: pin PD5: zaten kullanan var: UART1_TX")
+        self.assertEqual(self.window.build_action.text(), "Derle")
+        with mock.patch.object(self.window, "start") as start:  # the shortcuts of the old widgets are gone
+            QTest.keyClick(self.window, Qt.Key.Key_F7)
+        start.assert_called_once_with("build")
+
+    def test_translated_messages(self):
+        self.addCleanup(i18n.set_language, "en")
+        i18n.set_language("de")
+        self.assertEqual(i18n.tr_message("pin PD5: used by both UART1_TX and the HSE crystal"),
+                         "Pin PD5: gleichzeitig benutzt von UART1_TX und HSE-Quarz")  # fmt: skip
+        self.assertEqual(i18n.tr_message("Undefined identifier 'x'"), "Undefined identifier 'x'")
+        i18n.set_language("no such language")
+        self.assertEqual(i18n.tr("Save"), "Save")
+
+    def test_one_section_is_open_at_a_time(self):
+        sections = self.window.peripheral_panel.sections
+        self.window.peripheral_panel.spi.click()
+        self.window.peripheral_panel.i2c.click()
+        self.assertEqual([name for name, section in sections.items() if section.is_open()], ["I2C"])
+        self.window.peripheral_panel.i2c.click()  # turning it off leaves it open
+        self.assertTrue(sections["I2C"].is_open())
+
+    def test_pin_leads_to_its_peripherals(self):
+        self.click_pin("PD5")
+        shortcuts = self.window.pin_panel.shortcuts
+        buttons = [w for i in range(shortcuts.count()) if (w := shortcuts.itemAt(i).widget())]
+        self.assertEqual([b.text() for b in buttons], ["ADC", "UART1"])
+        buttons[1].click()
+        self.assertIs(self.window.settings.currentWidget().widget(), self.window.peripheral_panel)
+        self.assertTrue(self.window.peripheral_panel.sections["UART1"].is_open())
 
     def test_flash(self):
         self.open_example()

@@ -25,4 +25,4 @@ stm8gen-gui = "stm8gen.gui.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stm8gen = ["chips/*.json", "templates/*.j2"]
+stm8gen = ["chips/*.json", "templates/*.j2", "gui/icons/*.svg", "gui/languages/*.json"]
