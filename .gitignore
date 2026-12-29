@@ -8,6 +8,7 @@ dist/
 examples/*/board.[ch]
 examples/*/stm8s*.h
 examples/*/Makefile
+examples/*/.vscode/
 *.rel
 *.ihx
 *.hex

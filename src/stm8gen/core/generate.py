@@ -172,12 +172,16 @@ def generate(project: Project) -> Result:
 
 
 def write_files(files: dict[str, str], out_dir: Path) -> list[str]:
-    """Write files, keeping user code. Nothing is written if any file has a problem."""
+    """Write files, keeping user code. Nothing is written if any file has a problem.
+
+    Editor settings (.vscode) are optional: the user's own are left alone."""
     pending: dict[Path, str] = {}
     errors: list[str] = []
     for name, text in files.items():
         path = out_dir / name
         if path.exists():
+            if name.startswith(".vscode/") and GENERATED_MARK.encode() not in path.read_bytes():
+                continue
             try:
                 old = path.read_text(encoding="utf-8")
                 if name == "main.c":
@@ -197,5 +201,6 @@ def write_files(files: dict[str, str], out_dir: Path) -> list[str]:
         raise Stm8GenError(*errors)
     out_dir.mkdir(parents=True, exist_ok=True)
     for path, text in pending.items():
+        path.parent.mkdir(exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
-    return [path.name for path in pending]
+    return [path.relative_to(out_dir).as_posix() for path in pending]
