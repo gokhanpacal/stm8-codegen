@@ -1,24 +1,43 @@
-# stm8-codegen
+<div align="center">
 
-[![Tests](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml/badge.svg)](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<img src="docs/logo.svg" width="110" alt="">
+
+# stm8-codegen
 
 **STM8CubeMX shows you the configuration. stm8-codegen writes the code.**
 
-An open-source, CubeMX-style editor and code generator for STM8S, built for the free
-[SDCC](https://sdcc.sourceforge.net) compiler. Click the pins, set the clock, press Flash.
+An open-source, CubeMX-style editor and code generator for STM8S.<br>
+Click the pins, set the clock, press Flash.
 
-![The editor: pin map, peripheral settings and generated code](docs/screenshot.png)
+[![Tests](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml/badge.svg)](https://github.com/gokhanpacal/stm8-codegen/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2563eb.svg)](LICENSE)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-7c3aed.svg)
+[![Compiler: SDCC](https://img.shields.io/badge/compiler-SDCC-15803d.svg)](https://sdcc.sourceforge.net)
+![Languages](https://img.shields.io/badge/editor-EN%20%C2%B7%20TR%20%C2%B7%20DE%20%C2%B7%20FR%20%C2%B7%20ES-b45309.svg)
 
-- **Plain C.** Direct register access, no Standard Peripheral Library and no patches for SDCC.
-- **Small.** An LED blink with a 1 ms tick is 382 bytes of flash.
-- **The peripherals you need first.** GPIO, pin interrupts, 1 ms tick, UART, PWM, ADC, I2C and SPI.
-- **Catches mistakes early.** Pin conflicts, push-pull on a true open-drain pin or a baud rate
-  the clock cannot reach are reported before you compile.
-- **Keeps your code.** `USER CODE` blocks in `main.c` survive regeneration.
-- **One key from editor to chip.** Generate, build and flash over ST-Link.
-- **Ready for VS Code.** Build and flash tasks, clickable errors and code completion.
-- **Works without the editor.** Everything is also on the command line, from a readable JSON file.
+[Quick start](#quick-start) · [Examples](#examples) · [What works](#status) · [Reference](docs/reference.md) · [Contributing](CONTRIBUTING.md)
+
+<img src="docs/demo.gif" width="900" alt="Setting up pins and peripherals, a pin conflict turning red, switching theme and language, and building">
+
+</div>
+
+## Why
+
+| | |
+|---|---|
+| ⚡ **One key from editor to chip** | Generate, build and flash over ST-Link. |
+| 🧩 **The peripherals you need first** | GPIO, pin interrupts, 1 ms tick, UART, PWM, ADC, I2C and SPI. |
+| 🛑 **Catches mistakes early** | Pin conflicts, push-pull on a true open-drain pin or a baud rate the clock cannot reach are reported before you compile. |
+| 🪶 **Small, plain C** | Direct register access, no Standard Peripheral Library. An LED blink with a 1 ms tick is 382 bytes of flash. |
+| 🔒 **Keeps your code** | `USER CODE` blocks in `main.c` survive regeneration. |
+| 🛠️ **Ready for VS Code** | Build and flash tasks, clickable errors and code completion. |
+| 🌍 **Light, dark, five languages** | English, Türkçe, Deutsch, Français and Español. |
+| ⌨️ **Works without the editor** | Everything is also on the command line, from a readable JSON file. |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/editor-dark.png">
+  <img src="docs/editor-light.png" alt="The editor: pin map, peripheral settings and generated code">
+</picture>
 
 ## Status
 
@@ -67,9 +86,7 @@ while (1) {
 Every `.c` file in the project folder is compiled. The other generated files are overwritten.
 The [reference](docs/reference.md) lists every setting and the functions you get for it.
 
-If two things want the same pin, it turns red and nothing is generated until you fix it:
-
-![PD5 is red: it is set up as an output and also used by UART1](docs/conflict.png)
+If two things want the same pin, it turns red and nothing is generated until you fix it.
 
 ## Examples
 

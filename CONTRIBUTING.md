@@ -38,3 +38,11 @@ assumes 16 MHz without flash wait states, so faster or larger chips need work in
 
 Keep them to one topic, add a test for each new rule or calculation, and mention what you tested on
 real hardware.
+
+## Adding or fixing a language
+
+The editor's texts are in `src/stm8gen/gui/languages`, one JSON file for each language. To add one, copy
+`de.json` to the [two-letter code](https://en.wikipedia.org/wiki/List_of_ISO_639_language_codes) of your
+language, change `name` and translate the right-hand side; no code is needed. `{}` stands for a value and must
+stay; write `{1}` and `{0}` if your language needs another order. `python -m unittest tests.test_i18n` tells you
+if something is missing. Corrections from native speakers are very welcome.
