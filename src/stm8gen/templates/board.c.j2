@@ -64,6 +64,29 @@ void delay_ms(uint16_t ms)
 }
 
 {% endif %}
+{% if adc %}
+static void adc_init(void)
+{
+    volatile uint8_t wait;
+
+    ADC_TDRL = {{ adc_tdrl | hex2 }};                  /* no digital input on the analog pins */
+    ADC_CR2 = 0x08;                   /* right-aligned result */
+    ADC_CR1 = {{ (adc.spsel * 16 + 1) | hex2 }};                   /* fMASTER / {{ adc.divider }}, wake the ADC up */
+    for (wait = 0; wait < {{ adc_wakeup_loops }}; wait++) { }  /* at least 7 us */
+}
+
+uint16_t adc_read(uint8_t channel)
+{
+    uint8_t low;
+
+    ADC_CSR = channel;                /* also clears EOC */
+    ADC_CR1 |= 0x01;                  /* already awake: this starts a conversion */
+    while (!(ADC_CSR & 0x80)) { }     /* wait for EOC */
+    low = ADC_DRL;                    /* low byte first when right-aligned */
+    return ((uint16_t)ADC_DRH << 8) | low;
+}
+
+{% endif %}
 {% if pwm %}
 {% for n, pin, duty, value in pwm_channels %}
 void pwm_ch{{ n }}_set(uint16_t value)
@@ -131,6 +154,9 @@ void board_init(void)
     clock_init();
 {% if ports %}
     gpio_init();
+{% endif %}
+{% if adc %}
+    adc_init();
 {% endif %}
 {% if pwm %}
     tim2_init();

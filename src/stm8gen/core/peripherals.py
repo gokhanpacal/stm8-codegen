@@ -1,4 +1,4 @@
-"""TIM4 tick, UART1 baud rate and TIM2 PWM arithmetic (RM0016, timer and UART chapters)."""
+"""TIM4 tick, UART1 baud rate and TIM2 PWM and ADC clock arithmetic (RM0016)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ TICK_HZ = 1000
 MIN_CYCLES_PER_TICK = 200
 BAUD_WARN = 0.01
 BAUD_MAX = 0.025
+ADC_DIVIDERS = (2, 3, 4, 6, 8, 10, 12, 18)  # index is SPSEL
+ADC_WAKEUP_US = 7
 PWM_MIN_COUNTS = 10
 PWM_WARN_COUNTS = 100  # below this a duty step is coarser than 1%
 
@@ -47,6 +49,22 @@ def compute_pwm(f_master: int, frequency_hz: int) -> Pwm | None:
             if counts < PWM_MIN_COUNTS:
                 return None
             return Pwm(pscr, counts, f_master / (counts << pscr))
+    return None
+
+
+@dataclass(frozen=True)
+class AdcClock:
+    spsel: int
+    divider: int
+    hz: float
+
+
+def compute_adc_clock(f_master: int, min_hz: int, max_hz: int) -> AdcClock | None:
+    """Fastest ADC clock within its limits, or None."""
+    for spsel, divider in enumerate(ADC_DIVIDERS):
+        hz = f_master / divider
+        if hz <= max_hz:
+            return AdcClock(spsel, divider, hz) if hz >= min_hz else None
     return None
 
 

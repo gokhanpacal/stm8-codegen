@@ -140,6 +140,19 @@ class GuiTest(unittest.TestCase):
         self.assertIsNone(self.window.project.pwm)
         self.assertEqual(self.problems(), "")
 
+    def test_adc_and_peripheral_conflict(self):
+        panel = self.window.peripheral_panel
+        self.assertEqual(list(panel.adc), ["AIN2", "AIN3", "AIN4", "AIN5", "AIN6"])
+        panel.adc["AIN3"].click()
+        self.assertEqual(self.window.project.adc, ["AIN3"])
+        self.assertEqual(self.window.chip_view._states["PD2"].kind, "peripheral")
+        panel.uart.click()
+        panel.adc["AIN5"].click()
+        self.assertIn("pin PD5: used by both UART1_TX and AIN5", self.problems())
+        self.assertEqual(self.window.chip_view._states["PD5"].kind, "conflict")
+        panel.adc["AIN5"].click()
+        self.assertEqual(self.problems(), "")
+
     def test_save_takes_over_unfinished_typing(self):
         path = self.open_example()
         self.click_pin("PB5")

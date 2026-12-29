@@ -11,6 +11,7 @@ from .peripherals import (
     MIN_CYCLES_PER_TICK,
     PWM_WARN_COUNTS,
     TICK_HZ,
+    compute_adc_clock,
     compute_baud,
     compute_pwm,
     compute_tick,
@@ -18,20 +19,27 @@ from .peripherals import (
 from .project import Project
 
 
-def reserved_pins(project: Project, chip: Chip) -> dict[str, str]:
-    """Pins that something other than GPIO uses, and what uses them."""
-    reserved = {"PD1": "SWIM (programming and debug)"}
+def pin_users(project: Project, chip: Chip) -> dict[str, list[str]]:
+    """What uses each pin, apart from GPIO. More than one user is a conflict."""
+    users: dict[str, list[str]] = {"PD1": ["SWIM (programming and debug)"]}
+
+    def use(function: str, user: str) -> None:
+        users.setdefault(chip.pin_for(function), []).append(user)
+
     if project.clock.source != "hsi":
-        reserved[chip.pin_for("OSCIN")] = "the HSE clock input"
+        use("OSCIN", "the HSE clock input")
     if project.clock.source == "hse-crystal":
-        reserved[chip.pin_for("OSCOUT")] = "the HSE crystal"
+        use("OSCOUT", "the HSE crystal")
     if project.uart1:
         for function in ("UART1_TX", "UART1_RX"):
-            reserved[chip.pin_for(function)] = function
+            use(function, function)
     if project.pwm:
-        for channel in project.pwm.channels:
-            reserved[chip.pin_for(f"TIM2_{channel}")] = f"TIM2_{channel} (PWM)"
-    return reserved
+        for channel in sorted(project.pwm.channels):
+            use(f"TIM2_{channel}", f"TIM2_{channel} (PWM)")
+    for channel in project.adc:
+        if channel in chip.adc_channels:
+            use(channel, f"{channel} (ADC)")
+    return users
 
 
 def validate(project: Project, chip: Chip) -> list[str]:
@@ -39,7 +47,7 @@ def validate(project: Project, chip: Chip) -> list[str]:
     errors: list[str] = []
     warnings: list[str] = []
     clock = project.clock
-    reserved = reserved_pins(project, chip)
+    users = pin_users(project, chip)
 
     if clock.source == "hsi":
         if clock.hse_hz is not None:
@@ -75,6 +83,8 @@ def validate(project: Project, chip: Chip) -> list[str]:
                 errors.append(f"TIM2: {project.pwm.frequency_hz} Hz PWM is out of range at {tree.f_master} Hz")
             elif pwm.counts < PWM_WARN_COUNTS:
                 warnings.append(f"TIM2: only {pwm.counts} duty steps at {pwm.frequency:.6g} Hz with this clock")
+        if project.adc and not compute_adc_clock(tree.f_master, chip.adc_min_hz, chip.adc_max_hz):
+            errors.append(f"ADC1: needs a peripheral clock of at least {2 * chip.adc_min_hz} Hz")
         if project.uart1:
             baud = compute_baud(tree.f_master, project.uart1.baud)
             if baud is None:
@@ -84,14 +94,21 @@ def validate(project: Project, chip: Chip) -> list[str]:
             elif abs(baud.error) > BAUD_WARN:
                 warnings.append(f"UART1: {project.uart1.baud} baud is {baud.error:+.2%} off with this clock")
 
+    for channel in project.adc:
+        if channel not in chip.adc_channels:
+            errors.append(f"ADC1: {chip.name} has no {channel} (available: {', '.join(chip.adc_channels)})")
+    for name, names in users.items():
+        if len(names) > 1:
+            errors.append(f"pin {name}: used by both {' and '.join(names)}")
+
     labels: dict[str, str] = {}
     for name, cfg in project.pins.items():
         pin = chip.pins.get(name)
         if pin is None or pin.kind != "io":
             errors.append(f"pin {name}: not an I/O pin on {chip.name}")
             continue
-        if name in reserved:
-            errors.append(f"pin {name}: already used by {reserved[name]}")
+        if name in users:
+            errors.append(f"pin {name}: already used by {' and '.join(users[name])}")
         if cfg.mode == "input-pullup" and not pin.pull_up:
             errors.append(f"pin {name}: has no internal pull-up; use input-floating")
         if cfg.mode == "output-pp" and not pin.push_pull:

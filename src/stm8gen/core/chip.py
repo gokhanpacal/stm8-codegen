@@ -47,9 +47,16 @@ class Chip:
     hsi_hz: int
     hse_min_hz: int
     hse_max_hz: int
+    adc_min_hz: int
+    adc_max_hz: int
     registers: dict[str, int]
     irqs: dict[str, int]
     pins: dict[str, Pin]
+
+    @property
+    def adc_channels(self) -> list[str]:
+        """Analog inputs that are available without remapping, such as AIN3."""
+        return sorted(f for p in self.pins.values() for f in p.functions if f.startswith("AIN"))
 
     def pin_for(self, function: str) -> str:
         """Name of the pin that carries a function without remapping."""
@@ -87,6 +94,8 @@ def load_chip(name: str) -> Chip:
         hsi_hz=data["hsi_hz"],
         hse_min_hz=data["hse_min_hz"],
         hse_max_hz=data["hse_max_hz"],
+        adc_min_hz=data["adc_min_hz"],
+        adc_max_hz=data["adc_max_hz"],
         registers={k: int(v, 16) for k, v in data["registers"].items()},
         irqs=data["irqs"],
         pins=pins,
