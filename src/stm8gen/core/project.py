@@ -12,6 +12,7 @@ from .errors import Stm8GenError
 SCHEMA = 1
 CLOCK_SOURCES = ("hsi", "hse-crystal", "hse-external")
 PWM_CHANNELS = ("CH1", "CH2", "CH3")
+RX_BUFFERS = (0, 16, 32, 64, 128)  # 0: no buffer, no interrupt
 PIN_INTERRUPTS = ("rising", "falling", "both")
 PIN_MODES = ("input-floating", "input-pullup", "output-pp", "output-od")
 
@@ -40,6 +41,7 @@ class PinConfig:
 @dataclass
 class Uart1Config:
     baud: int
+    rx_buffer: int = 32  # bytes
 
 
 @dataclass
@@ -145,10 +147,10 @@ def parse_project(data) -> Project:
             peripheral_errors += tim4_errors or _choice(tim4, "mode", ("tick-1ms",), "TIM4")
         if "UART1" in peripherals:
             uart1 = peripherals["UART1"]
-            uart_errors = _check_keys(uart1, {"baud"}, {"baud"}, "UART1")
+            uart_errors = _check_keys(uart1, {"baud", "rx_buffer"}, {"baud"}, "UART1")
             if not uart_errors and (type(uart1["baud"]) is not int or uart1["baud"] <= 0):
                 uart_errors = ["UART1: 'baud' must be a positive integer"]
-            peripheral_errors += uart_errors
+            peripheral_errors += uart_errors or _choice(uart1, "rx_buffer", RX_BUFFERS, "UART1")
     errors += peripheral_errors
 
     if errors:
@@ -202,7 +204,7 @@ def project_to_dict(project: Project) -> dict:
     if project.tick:
         peripherals["TIM4"] = {"mode": "tick-1ms"}
     if project.uart1:
-        peripherals["UART1"] = {"baud": project.uart1.baud}
+        peripherals["UART1"] = {"baud": project.uart1.baud, "rx_buffer": project.uart1.rx_buffer}
     if peripherals:
         data["peripherals"] = peripherals
     return data

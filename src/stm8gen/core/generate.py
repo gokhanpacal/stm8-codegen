@@ -122,8 +122,10 @@ def generate(project: Project) -> Result:
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
         interrupts=port_interrupts(project, chip),
+        rx_buffer=project.uart1.rx_buffer if project.uart1 else 0,
         labels=[(c.label, chip.pins[n], c) for n, c in sorted(project.pins.items()) if c.label],
     )
+    context["uses_isr"] = bool(project.tick or context["interrupts"] or context["rx_buffer"])
     if pwm := context["pwm"]:
         channels = sorted(project.pwm.channels.items())
         context["pwm_channels"] = [

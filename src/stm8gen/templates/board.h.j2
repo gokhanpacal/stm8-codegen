@@ -6,7 +6,7 @@
 
 #define F_MASTER {{ clock.f_master }}UL
 #define F_CPU    {{ clock.f_cpu }}UL
-{% if tick or interrupts %}
+{% if uses_isr %}
 
 /* Everything compiler-specific is here */
 #if defined(__SDCC)
@@ -31,7 +31,7 @@
 {% endif %}
 {% endfor %}
 
-{% if tick or interrupts %}
+{% if uses_isr %}
 /* Sets up the chip and enables interrupts. */
 {% endif %}
 void board_init(void);
@@ -71,12 +71,24 @@ void pwm_ch{{ n }}_set(uint16_t value);  /* {{ pin }} */
 {% endif %}
 {% if baud %}
 
-/* UART1, {{ project.uart1.baud }} baud 8N1, TX {{ chip.pin_for("UART1_TX") }}, RX {{ chip.pin_for("UART1_RX") }}. There is no receive buffer:
-   read each byte before the next one arrives or it is lost. */
+/* UART1, {{ project.uart1.baud }} baud 8N1, TX {{ chip.pin_for("UART1_TX") }}, RX {{ chip.pin_for("UART1_RX") }}.
+{% if rx_buffer %}
+   Received bytes wait in a {{ rx_buffer }}-byte buffer, filled by an interrupt.
+   SDCC needs the handler declared in the file with main(). */
+ISR(uart1_rx_isr, {{ chip.irqs.UART1_RX }});
+{% else %}
+   There is no receive buffer: read each byte before the next one arrives or it is lost. */
+{% endif %}
 void uart1_write(uint8_t byte);
 void uart1_print(const char *text);
+{% if rx_buffer %}
+uint8_t uart1_available(void);  /* number of bytes waiting */
+uint8_t uart1_read(void);       /* waits for a byte; do not wait inside an interrupt */
+uint8_t uart1_overflow(void);   /* nonzero if bytes were lost since the last call */
+{% else %}
 uint8_t uart1_available(void);  /* nonzero if a byte is waiting */
 uint8_t uart1_read(void);       /* waits for a byte */
+{% endif %}
 {% endif %}
 
 #endif

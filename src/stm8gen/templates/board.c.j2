@@ -139,7 +139,11 @@ static void uart1_init(void)
 {
     UART1_BRR2 = {{ baud.brr2 | hex2 }};                /* BRR2 must be written before BRR1 */
     UART1_BRR1 = {{ baud.brr1 | hex2 }};                /* {{ project.uart1.baud }} baud, {{ "%+.2f" | format(baud.error * 100) }}% off */
+{% if rx_buffer %}
+    UART1_CR2 = 0x2C;                 /* RIEN, TEN, REN */
+{% else %}
     UART1_CR2 = 0x0C;                 /* TEN, REN */
+{% endif %}
 }
 
 void uart1_write(uint8_t byte)
@@ -155,6 +159,52 @@ void uart1_print(const char *text)
     }
 }
 
+{% if rx_buffer %}
+/* The counters run freely: received - taken is the number of bytes waiting. Only the
+   interrupt writes rx_received and only uart1_read() writes rx_taken. */
+static volatile uint8_t rx_data[{{ rx_buffer }}];
+static volatile uint8_t rx_received, rx_taken, rx_lost;
+
+ISR(uart1_rx_isr, {{ chip.irqs.UART1_RX }})
+{
+    uint8_t status = UART1_SR;        /* reading SR, then DR, clears RXNE and OR */
+    uint8_t byte = UART1_DR;
+
+    if (status & 0x08) {              /* OR: a byte came before the last one was read */
+        rx_lost = 1;
+    }
+    if ((uint8_t)(rx_received - rx_taken) < {{ rx_buffer }}) {
+        rx_data[rx_received & {{ (rx_buffer - 1) | hex2 }}] = byte;
+        rx_received++;
+    } else {
+        rx_lost = 1;
+    }
+}
+
+uint8_t uart1_available(void)
+{
+    return (uint8_t)(rx_received - rx_taken);
+}
+
+uint8_t uart1_read(void)
+{
+    uint8_t byte;
+
+    while (!uart1_available()) { }
+    byte = rx_data[rx_taken & {{ (rx_buffer - 1) | hex2 }}];
+    rx_taken++;                       /* only now may the interrupt reuse the slot */
+    return byte;
+}
+
+uint8_t uart1_overflow(void)
+{
+    if (!rx_lost) {
+        return 0;
+    }
+    rx_lost = 0;
+    return 1;
+}
+{% else %}
 uint8_t uart1_available(void)
 {
     return (uint8_t)(UART1_SR & 0x20); /* RXNE */
@@ -165,6 +215,7 @@ uint8_t uart1_read(void)
     while (!(UART1_SR & 0x20)) { }    /* wait for RXNE */
     return UART1_DR;
 }
+{% endif %}
 
 {% endif %}
 void board_init(void)
@@ -188,7 +239,7 @@ void board_init(void)
 {% if interrupts %}
     exti_init();
 {% endif %}
-{% if tick or interrupts %}
+{% if uses_isr %}
     ENABLE_INTERRUPTS();
 {% endif %}
 }
