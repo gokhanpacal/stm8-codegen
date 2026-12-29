@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
 
 from ..core.chip import Chip
 from ..core.clock import compute_clock
-from ..core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_tick
-from ..core.project import I2C_SPEEDS, PWM_CHANNELS, RX_BUFFERS, PinConfig, Project, PwmConfig, Uart1Config
+from ..core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_spi, compute_tick
+from ..core.project import I2C_SPEEDS, PWM_CHANNELS, RX_BUFFERS, PinConfig, Project, PwmConfig, SpiConfig, Uart1Config
 
 MODES = {
     None: "Not used",
@@ -29,6 +29,7 @@ MODES = {
     "output-od": "Output, open-drain",
 }
 INTERRUPTS = {None: "None", "falling": "Falling edge", "rising": "Rising edge", "both": "Both edges"}
+SPI_SPEEDS = (8_000_000, 4_000_000, 2_000_000, 1_000_000, 500_000, 250_000, 125_000)
 SOURCES = {
     "hsi": "Internal 16 MHz (HSI)",
     "hse-crystal": "External crystal (HSE)",
@@ -262,6 +263,14 @@ class PeripheralPanel(Panel):
             duty.valueChanged.connect(self._edited)
         self.pwm_info = _note()
         self.uart = QCheckBox("UART1")
+        self.spi = QCheckBox("SPI master")
+        self.spi_speed = _fill(QComboBox(), {hz: format_hz(hz) for hz in SPI_SPEEDS})
+        self.spi_speed.setCurrentIndex(self.spi_speed.findData(1_000_000))
+        self.spi_mode = _fill(QComboBox(), {
+            0: "0: idle low, first edge", 1: "1: idle low, second edge",
+            2: "2: idle high, first edge", 3: "3: idle high, second edge",
+        })
+        self.spi_info = _note()
         self.i2c = QCheckBox("I2C master")
         self.i2c_speed = _fill(QComboBox(), {hz: format_hz(hz) for hz in I2C_SPEEDS})
         self.i2c_info = _note()
@@ -293,6 +302,13 @@ class PeripheralPanel(Panel):
         layout.addLayout(form)
         layout.addWidget(self.uart_info)
         layout.addSpacing(12)
+        spi_form = QFormLayout()
+        spi_form.addRow("Fastest clock", self.spi_speed)
+        spi_form.addRow("Mode", self.spi_mode)
+        layout.addWidget(self.spi)
+        layout.addLayout(spi_form)
+        layout.addWidget(self.spi_info)
+        layout.addSpacing(12)
         i2c_form = QFormLayout()
         i2c_form.addRow("Bus speed", self.i2c_speed)
         layout.addWidget(self.i2c)
@@ -308,6 +324,9 @@ class PeripheralPanel(Panel):
         self.frequency.valueChanged.connect(self._edited)
         self.uart.clicked.connect(self._edited)
         self.baud.activated.connect(self._edited)
+        self.spi.clicked.connect(self._edited)
+        self.spi_speed.activated.connect(self._edited)
+        self.spi_mode.activated.connect(self._edited)
         self.i2c.clicked.connect(self._edited)
         self.i2c_speed.activated.connect(self._edited)
         self.rx_buffer.activated.connect(self._edited)
@@ -332,6 +351,7 @@ class PeripheralPanel(Panel):
         self._show_pwm(f_master)
         self._show_adc(f_master)
         self._show_i2c(f_master)
+        self._show_spi(f_master)
         uart = self.project.uart1
         self.uart.setChecked(uart is not None)
         self.baud.setEnabled(uart is not None)
@@ -360,6 +380,20 @@ class PeripheralPanel(Panel):
         pwm = compute_pwm(f_master, config.frequency_hz) if config else None
         self.pwm_info.setText(f"{pwm.counts} duty steps at {pwm.frequency:.6g} Hz." if pwm else "")
 
+    def _show_spi(self, f_master: int) -> None:
+        spi = self.project.spi
+        self.spi.setChecked(spi is not None)
+        self.spi_speed.setEnabled(spi is not None)
+        self.spi_mode.setEnabled(spi is not None)
+        if spi:
+            if self.spi_speed.findData(spi.max_hz) < 0:  # a value from an edited file
+                self.spi_speed.addItem(format_hz(spi.max_hz), spi.max_hz)
+            self.spi_speed.setCurrentIndex(self.spi_speed.findData(spi.max_hz))
+            self.spi_mode.setCurrentIndex(self.spi_mode.findData(spi.mode))
+        clock = compute_spi(f_master, spi.max_hz) if spi else None
+        pins = ", ".join(f"{name} {self.chip.pin_for('SPI_' + name)}" for name in ("SCK", "MOSI", "MISO")) + "."
+        self.spi_info.setText(f"{pins} Runs at {format_hz(round(clock.hz))}." if clock else pins)
+
     def _show_i2c(self, f_master: int) -> None:
         speed = self.project.i2c_hz
         self.i2c.setChecked(speed is not None)
@@ -386,6 +420,8 @@ class PeripheralPanel(Panel):
 
     def _store(self) -> None:
         self.project.tick = self.tick.isChecked()
+        self.project.spi = SpiConfig(self.spi_speed.currentData(), self.spi_mode.currentData()) \
+            if self.spi.isChecked() else None
         self.project.i2c_hz = self.i2c_speed.currentData() if self.i2c.isChecked() else None
         # a channel the chip does not have can only come from an edited file; keep it so the error stays visible
         unknown = [name for name in self.project.adc if name not in self.adc]

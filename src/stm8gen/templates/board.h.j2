@@ -76,6 +76,12 @@ uint8_t i2c_read(uint8_t address, uint8_t *data, uint8_t count);
 /* Writes, then reads without releasing the bus: how most devices read a register. */
 uint8_t i2c_write_read(uint8_t address, const uint8_t *out, uint8_t out_count, uint8_t *in, uint8_t in_count);
 {% endif %}
+{% if spi %}
+
+/* SPI master at {{ "%.6g" | format(spi.hz / 1e6) }} MHz, mode {{ project.spi.mode }}, most significant bit first. SCK {{ chip.pin_for("SPI_SCK") }}, MOSI {{ chip.pin_for("SPI_MOSI") }}, MISO {{ chip.pin_for("SPI_MISO") }}.
+   Use any output pin as chip select: low before the first byte, high after the last one. */
+uint8_t spi_transfer(uint8_t byte);  /* sends a byte and returns the one received meanwhile */
+{% endif %}
 {% if pwm %}
 
 /* PWM from TIM2 at {{ "%.6g" | format(pwm.frequency) }} Hz. The duty cycle is value / PWM_PERIOD:

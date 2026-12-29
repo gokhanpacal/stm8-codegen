@@ -46,6 +46,12 @@ class Uart1Config:
 
 
 @dataclass
+class SpiConfig:
+    max_hz: int
+    mode: int = 0  # CPOL * 2 + CPHA
+
+
+@dataclass
 class PwmConfig:
     frequency_hz: int
     channels: dict[str, float] = field(default_factory=dict)  # start duty in percent
@@ -62,6 +68,7 @@ class Project:
     pwm: PwmConfig | None = None  # TIM2
     adc: list[str] = field(default_factory=list)  # channels, such as AIN3
     i2c_hz: int | None = None  # bus speed
+    spi: SpiConfig | None = None
 
 
 def _check_keys(data, allowed: set[str], required: set[str], where: str) -> list[str]:
@@ -127,9 +134,9 @@ def parse_project(data) -> Project:
         errors += pin_errors
 
     peripherals = data.get("peripherals", {})
-    tim4 = uart1 = pwm = i2c = None
+    tim4 = uart1 = pwm = i2c = spi = None
     adc: list[str] = []
-    peripheral_errors = _check_keys(peripherals, {"ADC1", "I2C", "TIM2", "TIM4", "UART1"}, set(), "peripherals")
+    peripheral_errors = _check_keys(peripherals, {"ADC1", "I2C", "SPI", "TIM2", "TIM4", "UART1"}, set(), "peripherals")
     if not peripheral_errors:
         if "ADC1" in peripherals:
             adc_errors = _check_keys(peripherals["ADC1"], {"channels"}, {"channels"}, "ADC1")
@@ -144,6 +151,14 @@ def parse_project(data) -> Project:
             i2c = peripherals["I2C"]
             i2c_errors = _check_keys(i2c, {"speed_hz"}, {"speed_hz"}, "I2C")
             peripheral_errors += i2c_errors or _choice(i2c, "speed_hz", I2C_SPEEDS, "I2C")
+        if "SPI" in peripherals:
+            spi = peripherals["SPI"]
+            spi_errors = _check_keys(spi, {"max_hz", "mode"}, {"max_hz"}, "SPI")
+            if not spi_errors:
+                if type(spi["max_hz"]) is not int or spi["max_hz"] <= 0:
+                    spi_errors.append("SPI: 'max_hz' must be a positive integer")
+                spi_errors += _choice(spi, "mode", (0, 1, 2, 3), "SPI")
+            peripheral_errors += spi_errors
         if "TIM2" in peripherals:
             pwm, pwm_errors = _parse_pwm(peripherals["TIM2"])
             peripheral_errors += pwm_errors
@@ -171,6 +186,7 @@ def parse_project(data) -> Project:
         pwm=pwm,
         adc=sorted(adc),
         i2c_hz=i2c["speed_hz"] if i2c else None,
+        spi=SpiConfig(**spi) if spi else None,
     )
 
 
@@ -204,6 +220,8 @@ def project_to_dict(project: Project) -> dict:
         peripherals["ADC1"] = {"channels": sorted(project.adc)}
     if project.i2c_hz:
         peripherals["I2C"] = {"speed_hz": project.i2c_hz}
+    if project.spi:
+        peripherals["SPI"] = {"max_hz": project.spi.max_hz, "mode": project.spi.mode}
     if project.pwm:
         peripherals["TIM2"] = {
             "mode": "pwm",
