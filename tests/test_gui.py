@@ -155,6 +155,17 @@ class GuiTest(unittest.TestCase):
         self.assertFalse(panel.interrupt.isVisible())
         self.assertIsNone(self.window.project.pins["PD3"].interrupt)
 
+    def test_i2c(self):
+        panel = self.window.peripheral_panel
+        panel.i2c.click()
+        self.assertEqual(self.window.project.i2c_hz, 100_000)
+        pick(panel.i2c_speed, 400_000)
+        self.assertEqual(self.window.project.i2c_hz, 400_000)
+        self.assertIn("380.952 kHz", panel.i2c_info.text())
+        self.assertEqual(self.window.chip_view._states["PB5"].kind, "peripheral")
+        panel.i2c.click()
+        self.assertIsNone(self.window.project.i2c_hz)
+
     def test_receive_buffer(self):
         panel = self.window.peripheral_panel
         self.assertFalse(panel.rx_buffer.isEnabled())

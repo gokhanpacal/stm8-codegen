@@ -10,7 +10,15 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from .chip import Chip, load_chip
 from .clock import compute_clock
 from .errors import Stm8GenError
-from .peripherals import ADC_WAKEUP_US, compute_adc_clock, compute_baud, compute_pwm, compute_tick
+from .peripherals import (
+    ADC_WAKEUP_US,
+    I2C_TIMEOUT_MS,
+    compute_adc_clock,
+    compute_baud,
+    compute_i2c,
+    compute_pwm,
+    compute_tick,
+)
 from .project import PinConfig, Project
 from .usercode import merge
 from .validate import validate
@@ -40,6 +48,9 @@ def port_setups(project: Project, chip: Chip) -> list[PortSetup]:
         # TX idles high before the UART takes over; RX must not float when unconnected
         pins[chip.pin_for("UART1_TX")] = PinConfig("output-pp", initial="high")
         pins[chip.pin_for("UART1_RX")] = PinConfig("input-pullup")
+    if project.i2c_hz:
+        for function in ("I2C_SCL", "I2C_SDA"):  # released: the bus idles high
+            pins[chip.pin_for(function)] = PinConfig("output-od", initial="high")
     if project.pwm:
         for channel in project.pwm.channels:  # low until the timer takes over
             pins[chip.pin_for(f"TIM2_{channel}")] = PinConfig("output-pp")
@@ -119,6 +130,13 @@ def generate(project: Project) -> Result:
         adc_tdrl=sum(1 << int(name[3:]) for name in project.adc),
         # each turn of the wait loop takes at least 3 cycles
         adc_wakeup_loops=clock.f_cpu * ADC_WAKEUP_US // 3_000_000 + 1,
+        i2c=compute_i2c(clock.f_master, project.i2c_hz) if project.i2c_hz else None,
+        scl=chip.pins[chip.pin_for("I2C_SCL")],
+        sda=chip.pins[chip.pin_for("I2C_SDA")],
+        # each turn of these wait loops takes at least 5 and 3 cycles
+        i2c_timeout_ms=I2C_TIMEOUT_MS,
+        i2c_timeout_loops=clock.f_cpu * I2C_TIMEOUT_MS // 5_000 + 1,
+        i2c_half_bit_loops=clock.f_cpu // 600_000 + 1,
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
         interrupts=port_interrupts(project, chip),

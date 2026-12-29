@@ -6,15 +6,17 @@
 
 #define F_MASTER {{ clock.f_master }}UL
 #define F_CPU    {{ clock.f_cpu }}UL
-{% if uses_isr %}
+{% if uses_isr or i2c %}
 
 /* Everything compiler-specific is here */
 #if defined(__SDCC)
 #define ISR(name, irq) void name(void) __interrupt(irq)
 #define ENABLE_INTERRUPTS() __asm__("rim")
+#define WITHOUT_INTERRUPTS(code) { __asm__("sim"); code __asm__("rim"); }
 #elif defined(__CSMC__) /* COSMIC: add the handler to your vector table yourself */
 #define ISR(name, irq) @far @interrupt void name(void)
 #define ENABLE_INTERRUPTS() _asm("rim")
+#define WITHOUT_INTERRUPTS(code) { _asm("sim"); code _asm("rim"); }
 #else
 #error "Unsupported compiler"
 #endif
@@ -59,6 +61,20 @@ void delay_ms(uint16_t ms);  /* accurate to one tick; needs interrupts enabled *
 #define {{ name }} {{ n }}  /* {{ pin }} */
 {% endfor %}
 uint16_t adc_read(uint8_t channel);  /* for example adc_read({{ adc_channels[0][0] }}) */
+{% endif %}
+{% if i2c %}
+
+/* I2C master at {{ "%.4g" | format(i2c.hz / 1000) }} kHz, SCL {{ scl.name }}, SDA {{ sda.name }}. Both lines need a pull-up resistor to the
+   supply, about 4.7k; most modules have them. Addresses are 7-bit, without the read/write bit.
+   Every function returns one of these. Do not call them from an interrupt: they turn interrupts back on. */
+#define I2C_OK      0
+#define I2C_NACK    1  /* no device at this address, or it refused a byte */
+#define I2C_ERROR   2  /* disturbed bus; it has been reset */
+#define I2C_TIMEOUT 3  /* a line is stuck low or has no pull-up; the bus has been reset */
+uint8_t i2c_write(uint8_t address, const uint8_t *data, uint8_t count);  /* count 0: is the device there? */
+uint8_t i2c_read(uint8_t address, uint8_t *data, uint8_t count);
+/* Writes, then reads without releasing the bus: how most devices read a register. */
+uint8_t i2c_write_read(uint8_t address, const uint8_t *out, uint8_t out_count, uint8_t *in, uint8_t in_count);
 {% endif %}
 {% if pwm %}
 

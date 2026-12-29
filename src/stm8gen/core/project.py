@@ -12,6 +12,7 @@ from .errors import Stm8GenError
 SCHEMA = 1
 CLOCK_SOURCES = ("hsi", "hse-crystal", "hse-external")
 PWM_CHANNELS = ("CH1", "CH2", "CH3")
+I2C_SPEEDS = (100_000, 400_000)
 RX_BUFFERS = (0, 16, 32, 64, 128)  # 0: no buffer, no interrupt
 PIN_INTERRUPTS = ("rising", "falling", "both")
 PIN_MODES = ("input-floating", "input-pullup", "output-pp", "output-od")
@@ -60,6 +61,7 @@ class Project:
     uart1: Uart1Config | None = None
     pwm: PwmConfig | None = None  # TIM2
     adc: list[str] = field(default_factory=list)  # channels, such as AIN3
+    i2c_hz: int | None = None  # bus speed
 
 
 def _check_keys(data, allowed: set[str], required: set[str], where: str) -> list[str]:
@@ -125,9 +127,9 @@ def parse_project(data) -> Project:
         errors += pin_errors
 
     peripherals = data.get("peripherals", {})
-    tim4 = uart1 = pwm = None
+    tim4 = uart1 = pwm = i2c = None
     adc: list[str] = []
-    peripheral_errors = _check_keys(peripherals, {"ADC1", "TIM2", "TIM4", "UART1"}, set(), "peripherals")
+    peripheral_errors = _check_keys(peripherals, {"ADC1", "I2C", "TIM2", "TIM4", "UART1"}, set(), "peripherals")
     if not peripheral_errors:
         if "ADC1" in peripherals:
             adc_errors = _check_keys(peripherals["ADC1"], {"channels"}, {"channels"}, "ADC1")
@@ -138,6 +140,10 @@ def parse_project(data) -> Project:
                 elif len(set(adc)) != len(adc):
                     adc_errors = ["ADC1: a channel is listed twice"]
             peripheral_errors += adc_errors
+        if "I2C" in peripherals:
+            i2c = peripherals["I2C"]
+            i2c_errors = _check_keys(i2c, {"speed_hz"}, {"speed_hz"}, "I2C")
+            peripheral_errors += i2c_errors or _choice(i2c, "speed_hz", I2C_SPEEDS, "I2C")
         if "TIM2" in peripherals:
             pwm, pwm_errors = _parse_pwm(peripherals["TIM2"])
             peripheral_errors += pwm_errors
@@ -164,6 +170,7 @@ def parse_project(data) -> Project:
         uart1=Uart1Config(**uart1) if uart1 else None,
         pwm=pwm,
         adc=sorted(adc),
+        i2c_hz=i2c["speed_hz"] if i2c else None,
     )
 
 
@@ -195,6 +202,8 @@ def project_to_dict(project: Project) -> dict:
     peripherals = {}
     if project.adc:
         peripherals["ADC1"] = {"channels": sorted(project.adc)}
+    if project.i2c_hz:
+        peripherals["I2C"] = {"speed_hz": project.i2c_hz}
     if project.pwm:
         peripherals["TIM2"] = {
             "mode": "pwm",
