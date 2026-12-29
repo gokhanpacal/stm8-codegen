@@ -62,6 +62,38 @@ def port_setups(project: Project, chip: Chip) -> list[PortSetup]:
     return [PortSetup(port, **regs) for port, regs in sorted(ports.items())]
 
 
+@dataclass(frozen=True)
+class PortInterrupt:
+    port: str
+    mask: int
+    edge: str
+    irq: int
+    pins: str  # for comments
+
+    @property
+    def handler(self) -> str:
+        return f"port{self.port.lower()}_interrupt"
+
+    @property
+    def sensitivity(self) -> int:
+        """This port's two bits of EXTI_CR1."""
+        return {"rising": 1, "falling": 2, "both": 3}[self.edge] << 2 * "ABCD".index(self.port)
+
+
+def port_interrupts(project: Project, chip: Chip) -> list[PortInterrupt]:
+    ports: dict[str, list[str]] = {}
+    for name, cfg in sorted(project.pins.items()):
+        if cfg.interrupt:
+            ports.setdefault(chip.pins[name].port, []).append(name)
+    result = []
+    for port, names in ports.items():
+        labels = [f"{n} ({project.pins[n].label})" if project.pins[n].label else n for n in names]
+        mask = sum(chip.pins[n].mask for n in names)
+        edge = project.pins[names[0]].interrupt  # validate() made sure they are all the same
+        result.append(PortInterrupt(port, mask, edge, chip.irqs[f"EXTI_{port}"], ", ".join(labels)))
+    return result
+
+
 def generate(project: Project) -> Result:
     chip = load_chip(project.chip)
     warnings = validate(project, chip)
@@ -89,6 +121,7 @@ def generate(project: Project) -> Result:
         adc_wakeup_loops=clock.f_cpu * ADC_WAKEUP_US // 3_000_000 + 1,
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
+        interrupts=port_interrupts(project, chip),
         labels=[(c.label, chip.pins[n], c) for n, c in sorted(project.pins.items()) if c.label],
     )
     if pwm := context["pwm"]:

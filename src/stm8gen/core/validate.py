@@ -102,6 +102,7 @@ def validate(project: Project, chip: Chip) -> list[str]:
             errors.append(f"pin {name}: used by both {' and '.join(names)}")
 
     labels: dict[str, str] = {}
+    edges: dict[str, str] = {}  # port -> first pin with an interrupt
     for name, cfg in project.pins.items():
         pin = chip.pins.get(name)
         if pin is None or pin.kind != "io":
@@ -115,6 +116,13 @@ def validate(project: Project, chip: Chip) -> list[str]:
             errors.append(f"pin {name}: is true open-drain; use output-od")
         if cfg.speed == "fast" and not pin.fast:
             errors.append(f"pin {name}: does not support fast output")
+        if cfg.interrupt:
+            first = edges.setdefault(pin.port, name)
+            if project.pins[first].interrupt != cfg.interrupt:
+                errors.append(
+                    f"pin {name}: interrupt edge '{cfg.interrupt}' differs from {first} "
+                    f"('{project.pins[first].interrupt}'); all pins of port {pin.port} share one edge setting"
+                )
         if cfg.label:
             if cfg.label in labels:
                 errors.append(f"pin {name}: label {cfg.label} is already used by {labels[cfg.label]}")

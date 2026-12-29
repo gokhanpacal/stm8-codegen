@@ -12,6 +12,7 @@ from .errors import Stm8GenError
 SCHEMA = 1
 CLOCK_SOURCES = ("hsi", "hse-crystal", "hse-external")
 PWM_CHANNELS = ("CH1", "CH2", "CH3")
+PIN_INTERRUPTS = ("rising", "falling", "both")
 PIN_MODES = ("input-floating", "input-pullup", "output-pp", "output-od")
 
 
@@ -29,6 +30,7 @@ class PinConfig:
     label: str | None = None
     initial: str = "low"
     speed: str = "slow"
+    interrupt: str | None = None  # edge, inputs only
 
     @property
     def is_output(self) -> bool:
@@ -101,11 +103,12 @@ def parse_project(data) -> Project:
         pins = {}
     for name, cfg in pins.items():
         where = f"pin {name}"
-        pin_errors = _check_keys(cfg, {"mode", "label", "initial", "speed"}, {"mode"}, where)
+        pin_errors = _check_keys(cfg, {"mode", "label", "initial", "speed", "interrupt"}, {"mode"}, where)
         if not pin_errors:
             pin_errors += _choice(cfg, "mode", PIN_MODES, where)
             pin_errors += _choice(cfg, "initial", ("low", "high"), where)
             pin_errors += _choice(cfg, "speed", ("slow", "fast"), where)
+            pin_errors += _choice(cfg, "interrupt", PIN_INTERRUPTS, where)
             label = cfg.get("label")
             if label is not None and not (
                 isinstance(label, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", label)
@@ -115,6 +118,8 @@ def parse_project(data) -> Project:
                 pin_errors += [
                     f"{where}: '{k}' only applies to outputs" for k in ("initial", "speed") if k in cfg
                 ]
+            elif "interrupt" in cfg:
+                pin_errors.append(f"{where}: 'interrupt' only applies to inputs")
         errors += pin_errors
 
     peripherals = data.get("peripherals", {})
@@ -182,6 +187,8 @@ def project_to_dict(project: Project) -> dict:
             pin["initial"] = cfg.initial
         if cfg.is_output and cfg.speed != "slow":
             pin["speed"] = cfg.speed
+        if not cfg.is_output and cfg.interrupt:
+            pin["interrupt"] = cfg.interrupt
         data["pins"][name] = pin
     peripherals = {}
     if project.adc:

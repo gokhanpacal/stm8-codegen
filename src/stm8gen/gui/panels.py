@@ -28,6 +28,7 @@ MODES = {
     "output-pp": "Output, push-pull",
     "output-od": "Output, open-drain",
 }
+INTERRUPTS = {None: "None", "falling": "Falling edge", "rising": "Rising edge", "both": "Both edges"}
 SOURCES = {
     "hsi": "Internal 16 MHz (HSI)",
     "hse-crystal": "External crystal (HSE)",
@@ -104,17 +105,20 @@ class PinPanel(Panel):
         self.label.setValidator(QRegularExpressionValidator(QRegularExpression("[A-Za-z][A-Za-z0-9_]*")))
         self.initial = _fill(QComboBox(), {"low": "Low", "high": "High"})
         self.speed = _fill(QComboBox(), {"slow": "Slow, 2 MHz", "fast": "Fast, 10 MHz"})
+        self.interrupt = _fill(QComboBox(), INTERRUPTS)
+        self.interrupt.setToolTip("All pins of one port share the same edge setting")
         self.form = QFormLayout()
         self.form.addRow("Mode", self.mode)
         self.form.addRow("Label", self.label)
         self.form.addRow("Start level", self.initial)
         self.form.addRow("Speed", self.speed)
+        self.form.addRow("Interrupt", self.interrupt)
         layout = QVBoxLayout(self)
         layout.addWidget(self.title)
         layout.addWidget(self.info)
         layout.addLayout(self.form)
         layout.addStretch()
-        for combo in (self.mode, self.initial, self.speed):
+        for combo in (self.mode, self.initial, self.speed, self.interrupt):
             combo.activated.connect(self._edited)
         self.label.editingFinished.connect(self._label_edited)
 
@@ -164,10 +168,12 @@ class PinPanel(Panel):
         self.form.setRowVisible(self.label, cfg is not None)
         self.form.setRowVisible(self.initial, output)
         self.form.setRowVisible(self.speed, output and pin.fast)
+        self.form.setRowVisible(self.interrupt, cfg is not None and not output)
         self.mode.setCurrentIndex(self.mode.findData(cfg.mode if cfg else None))
         self.label.setText(cfg.label or "" if cfg else "")
         self.initial.setCurrentIndex(self.initial.findData(cfg.initial if cfg else "low"))
         self.speed.setCurrentIndex(self.speed.findData(cfg.speed if cfg else "slow"))
+        self.interrupt.setCurrentIndex(self.interrupt.findData(cfg.interrupt if cfg else None))
 
     def _store(self) -> None:
         mode = self.mode.currentData()
@@ -178,6 +184,8 @@ class PinPanel(Panel):
         if cfg.is_output:
             cfg.initial = self.initial.currentData()
             cfg.speed = self.speed.currentData() if self.chip.pins[self.pin].fast else "slow"
+        else:
+            cfg.interrupt = self.interrupt.currentData()
         self.project.pins[self.pin] = cfg
 
 
