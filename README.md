@@ -16,6 +16,7 @@ An open-source, CubeMX-style editor and code generator for STM8S, built for the 
   the clock cannot reach are reported before you compile.
 - **Keeps your code.** `USER CODE` blocks in `main.c` survive regeneration.
 - **One key from editor to chip.** Generate, build and flash over ST-Link.
+- **Ready for VS Code.** Build and flash tasks, clickable errors and code completion.
 - **Works without the editor.** Everything is also on the command line, from a readable JSON file.
 
 ## Status
@@ -81,6 +82,19 @@ If the chip does not answer, measure its supply first: it needs at least 2.95 V.
 
 On other systems the generated `Makefile` is an alternative: `make` uses SDCC, `make flash` uses
 stm8flash (not tested yet).
+
+### VS Code
+
+Generating also writes `tasks.json` and `c_cpp_properties.json` to `.vscode`. Open the project folder
+itself in VS Code, not a folder above it:
+
+- **Ctrl+Shift+B** generates and builds. Errors appear in the Problems panel; click one to go to its line.
+- **Terminal > Run Task > stm8gen: flash** also programs the chip.
+- With Microsoft's C/C++ extension, completion knows the generated functions and SDCC's keywords are not
+  marked as errors.
+
+The tasks need `stm8gen` on your PATH. If you already have one of these files, it is left alone. To change a
+generated one, delete its first line and it is yours. Tried on Windows; not yet on Linux or macOS.
 
 ### Command line
 

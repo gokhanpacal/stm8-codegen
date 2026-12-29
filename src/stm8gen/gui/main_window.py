@@ -25,6 +25,7 @@ from ..core.errors import Stm8GenError
 from ..core.generate import generate, write_files
 from ..core.project import Project, load_project, save_project
 from ..core.validate import pin_users
+from ..core.vscode import vscode_files
 from ..toolchain.sdcc import BuildResult, Diagnostic, build
 from ..toolchain.stvp import flash
 from .chip_view import COLORS, ChipView, PinState
@@ -306,7 +307,7 @@ class MainWindow(QMainWindow):
             return
         try:
             result = generate(self.project)
-            written = write_files(result.files, self.path.parent)
+            written = write_files(result.files | vscode_files(self.path, self.path.parent), self.path.parent)
         except (Stm8GenError, OSError) as exc:
             self._show_problems([Diagnostic("error", m) for m in _messages(exc)])
             self.bottom.setCurrentWidget(self.problems)

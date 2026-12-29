@@ -17,6 +17,8 @@ from stm8gen.core.errors import Stm8GenError
 from stm8gen.core.generate import generate, port_interrupts, port_setups, write_files
 from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_spi, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
+from stm8gen.core.vscode import PROBLEM_MATCHER, vscode_files
+from stm8gen.toolchain.sdcc import Diagnostic
 
 CHIP = load_chip("STM8S103F3P6")
 
@@ -373,6 +375,34 @@ class WriteTest(TempDirCase):
             write_files(generate(CONFIGS["hsi"]).files, self.dir)
         self.assertEqual([p.name for p in self.dir.iterdir()], [name])
         self.assertEqual((self.dir / name).read_text(encoding="utf-8"), content)
+
+    def test_vscode_settings(self):
+        files = vscode_files(self.dir / "my blink.json", self.dir)
+        self.assertEqual(sorted(write_files(files, self.dir)), [".vscode/c_cpp_properties.json", ".vscode/tasks.json"])
+        parsed = {name: json.loads(text.split("\n", 1)[1]) for name, text in files.items()}
+        build, flash = parsed[".vscode/tasks.json"]["tasks"]
+        self.assertEqual((build["args"], flash["args"]), (["build", "my blink.json"], ["flash", "my blink.json"]))
+        self.assertEqual(write_files(files, self.dir), [])
+
+        # the user's own settings stay, whatever they contain, and do not stop the rest
+        tasks = self.dir / ".vscode/tasks.json"
+        tasks.write_bytes(b"{} // \xff")
+        (self.dir / ".vscode/c_cpp_properties.json").unlink()
+        self.assertEqual(write_files(files, self.dir), [".vscode/c_cpp_properties.json"])
+        self.assertEqual(tasks.read_bytes(), b"{} // \xff")
+
+    def test_vscode_separate_output_folder(self):
+        text = vscode_files(self.dir / "p.json", self.dir / "out")[".vscode/tasks.json"]
+        args = json.loads(text.split("\n", 1)[1])["tasks"][0]["args"]
+        self.assertEqual(args, ["build", "../p.json", "-o", "."])
+        self.assertNotIn(self.dir.name, text)  # no paths of this computer
+
+    def test_vscode_finds_diagnostics(self):
+        pattern = re.compile(PROBLEM_MATCHER["pattern"]["regexp"])
+        match = pattern.match(str(Diagnostic("error", "Undefined identifier 'x'", "main.c", 12)))
+        self.assertEqual(match.groups(), ("main.c", "12", "error", "Undefined identifier 'x'"))
+        self.assertEqual(pattern.match(r"C:\sdk\a.h:3: warning: w")[1], r"C:\sdk\a.h")
+        self.assertIsNone(pattern.match("error: program does not fit"))
 
     def test_refuses_foreign_makefile(self):
         self.assertNothingWritten("Makefile", "all:\n")

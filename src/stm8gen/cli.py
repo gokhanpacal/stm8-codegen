@@ -10,6 +10,7 @@ from .core.chip import available_chips, load_chip
 from .core.errors import Stm8GenError
 from .core.generate import generate, write_files
 from .core.project import load_project
+from .core.vscode import vscode_files
 from .toolchain.sdcc import build
 from .toolchain.stvp import flash
 
@@ -18,7 +19,7 @@ def run_project_command(command: str, project_file: Path, out: Path) -> int:
     """generate, build and flash each include the steps before them."""
     project = load_project(project_file)
     result = generate(project)
-    written = write_files(result.files, out)
+    written = write_files(result.files | vscode_files(project_file, out), out)
     for warning in result.warnings:
         print(f"warning: {warning}", file=sys.stderr)
     print(f"{out}: {', '.join(written) if written else 'already up to date'}")
