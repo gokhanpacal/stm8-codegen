@@ -7,6 +7,15 @@
 /* USER CODE BEGIN globals */
 /* USER CODE END globals */
 
+{% for i in interrupts %}
+/* Runs on {{ "either edge" if i.edge == "both" else "a " ~ i.edge ~ " edge" }} of {{ i.pins }}. Keep it short; do not call delay_ms() here. */
+void {{ i.handler }}(void)
+{
+    /* USER CODE BEGIN {{ i.handler }} */
+    /* USER CODE END {{ i.handler }} */
+}
+
+{% endfor %}
 void main(void)
 {
     board_init();

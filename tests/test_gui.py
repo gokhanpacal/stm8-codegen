@@ -140,6 +140,21 @@ class GuiTest(unittest.TestCase):
         self.assertIsNone(self.window.project.pwm)
         self.assertEqual(self.problems(), "")
 
+    def test_pin_interrupt(self):
+        panel = self.window.pin_panel
+        for pin, edge in (("PD2", "rising"), ("PD3", "falling")):
+            self.click_pin(pin)
+            pick(panel.mode, "input-pullup")
+            self.assertTrue(panel.interrupt.isVisible())
+            pick(panel.interrupt, edge)
+        self.assertIn("pin PD3: interrupt edge", self.problems())
+        pick(panel.interrupt, "rising")
+        self.assertEqual(self.problems(), "")
+        self.assertIn("portd_interrupt", self.window.previews["board.h"].toPlainText())
+        pick(panel.mode, "output-pp")
+        self.assertFalse(panel.interrupt.isVisible())
+        self.assertIsNone(self.window.project.pins["PD3"].interrupt)
+
     def test_adc_and_peripheral_conflict(self):
         panel = self.window.peripheral_panel
         self.assertEqual(list(panel.adc), ["AIN2", "AIN3", "AIN4", "AIN5", "AIN6"])

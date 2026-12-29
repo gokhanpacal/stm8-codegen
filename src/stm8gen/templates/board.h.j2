@@ -6,7 +6,7 @@
 
 #define F_MASTER {{ clock.f_master }}UL
 #define F_CPU    {{ clock.f_cpu }}UL
-{% if tick %}
+{% if tick or interrupts %}
 
 /* Everything compiler-specific is here */
 #if defined(__SDCC)
@@ -31,10 +31,19 @@
 {% endif %}
 {% endfor %}
 
-{% if tick %}
+{% if tick or interrupts %}
 /* Sets up the chip and enables interrupts. */
 {% endif %}
 void board_init(void);
+{% if interrupts %}
+
+/* Pin interrupts: board.c calls these functions, you write them in main.c. Pins of one port share a function.
+   SDCC needs the ISR lines in the file with main(). */
+{% for i in interrupts %}
+ISR(port{{ i.port | lower }}_isr, {{ i.irq }});
+void {{ i.handler }}(void);  /* {{ i.pins }}: {{ i.edge }} */
+{% endfor %}
+{% endif %}
 {% if tick %}
 
 /* 1 ms tick from TIM4. SDCC needs the handler declared in the file with main(). */

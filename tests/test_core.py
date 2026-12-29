@@ -14,7 +14,7 @@ from stm8gen.cli import main
 from stm8gen.core.chip import load_chip
 from stm8gen.core.clock import compute_clock
 from stm8gen.core.errors import Stm8GenError
-from stm8gen.core.generate import generate, port_setups, write_files
+from stm8gen.core.generate import generate, port_interrupts, port_setups, write_files
 from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_pwm, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
 
@@ -61,6 +61,16 @@ CONFIGS = {
         {"PB5": {"label": "LED", "mode": "output-od"}},
         {**TICK, **UART, **ADC, **pwm(20_000, CH1=0, CH2=33.3, CH3=100)},
     ),
+    "interrupts": project(
+        {
+            "PA1": {"mode": "input-pullup", "interrupt": "falling"},
+            "PB4": {"mode": "input-floating", "interrupt": "both"},
+            "PC4": {"mode": "input-pullup", "interrupt": "rising"},
+            "PD2": {"mode": "input-pullup", "interrupt": "falling"},
+            "PD3": {"label": "BUTTON", "mode": "input-pullup", "interrupt": "falling"},
+        }
+    ),
+    "interrupt+tick": project({"PD3": {"mode": "input-pullup", "interrupt": "falling"}}, TICK),
     "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
     "external": project(source="hse-external", hse_hz=16_000_000),
 }
@@ -115,6 +125,10 @@ class ValidationTest(unittest.TestCase):
             ("already used by PA3", {"PA3": {"mode": "input-floating", "label": "X"},
                                      "PC3": {"mode": "input-floating", "label": "X"}}),
             ("only applies to outputs", {"PA3": {"mode": "input-floating", "initial": "high"}}),
+            ("only applies to inputs", {"PA3": {"mode": "output-pp", "interrupt": "falling"}}),
+            ("must be one of", {"PA3": {"mode": "input-floating", "interrupt": "low"}}),
+            ("all pins of port D share", {"PD2": {"mode": "input-pullup", "interrupt": "rising"},
+                                          "PD3": {"mode": "input-pullup", "interrupt": "falling"}}),
             ("must look like", {"PA3": {"mode": "input-floating", "label": "led"}}),
             ("must be one of", {"PA3": {"mode": "output"}}),
             ("unknown key", {"PA3": {"mode": "input-floating", "pull": 1}}),
@@ -260,6 +274,26 @@ class GpioTest(unittest.TestCase):
         self.assertEqual(bits(setups["D"]), (0x08, 0, 0, 0x08, 0))
 
 
+class InterruptTest(TempDirCase):
+    def test_registers(self):
+        got = [(i.port, i.mask, i.sensitivity, i.irq) for i in port_interrupts(CONFIGS["interrupts"], CHIP)]
+        self.assertEqual(got, [("A", 0x02, 0x02, 3), ("B", 0x10, 0x0C, 4), ("C", 0x10, 0x10, 5), ("D", 0x0C, 0x80, 6)])
+        self.assertIn("EXTI_CR1 = 0x9E;", generate(CONFIGS["interrupts"]).files["board.c"])
+
+    def test_handler_code_is_never_dropped(self):
+        write_files(generate(CONFIGS["interrupt+tick"]).files, self.dir)
+        main_c = self.dir / "main.c"
+        begin = "    /* USER CODE BEGIN portd_interrupt */\n"
+        text = main_c.read_text(encoding="utf-8")
+        self.assertIn(begin, text)
+        main_c.write_text(text.replace(begin, begin + "    count++;\n"), encoding="utf-8", newline="\n")
+        write_files(generate(CONFIGS["interrupts"]).files, self.dir)
+        self.assertIn("count++;", main_c.read_text(encoding="utf-8"))
+        with self.assertRaises(Stm8GenError) as caught:
+            write_files(generate(CONFIGS["tick"]).files, self.dir)
+        self.assertIn("portd_interrupt", str(caught.exception))
+
+
 class WriteTest(TempDirCase):
     def test_user_code_survives(self):
         write_files(generate(CONFIGS["empty"]).files, self.dir)
@@ -362,18 +396,24 @@ class CompileTest(TempDirCase):
             lambda f: flags + ["-c", f],
             [["sdcc", "-mstm8", "--out-fmt-ihx", "--code-size", "8192", "-o", "t.ihx", "main.rel", "board.rel"]],
         )
-        # the linker must have put the TIM4 handler in vector 23 (0x8064)
+        # the linker must have put each handler in its vector
         for name, cfg in CONFIGS.items():
+            handlers = {f"port{i.port.lower()}_isr": i.irq for i in port_interrupts(cfg, CHIP)}
             if cfg.tick:
-                image = {}
-                for line in (self.dir / name / "t.ihx").read_text().split():
-                    raw = bytes.fromhex(line[1:])
-                    if raw[3] == 0:
-                        image.update(enumerate(raw[4:4 + raw[0]], raw[1] << 8 | raw[2]))
-                target = int.from_bytes(bytes(image[0x8065 + i] for i in range(3)), "big")
-                symbols = (self.dir / name / "t.map").read_text()
-                self.assertEqual(image[0x8064], 0x82)
-                self.assertRegex(symbols, rf"0*{target:X}\s+_tim4_isr")
+                handlers["tim4_isr"] = 23
+            if not handlers:
+                continue
+            image = {}
+            for line in (self.dir / name / "t.ihx").read_text().split():
+                raw = bytes.fromhex(line[1:])
+                if raw[3] == 0:
+                    image.update(enumerate(raw[4:4 + raw[0]], raw[1] << 8 | raw[2]))
+            symbols = (self.dir / name / "t.map").read_text()
+            for handler, irq in handlers.items():
+                vector = 0x8008 + 4 * irq
+                target = int.from_bytes(bytes(image[vector + 1 + i] for i in range(3)), "big")
+                self.assertEqual(image[vector], 0x82)
+                self.assertRegex(symbols, rf"0*{target:X}\s+_{handler}")
 
     @unittest.skipUnless(shutil.which("cxstm8"), "COSMIC cxstm8 not installed")
     def test_cosmic(self):
