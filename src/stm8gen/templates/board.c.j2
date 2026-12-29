@@ -296,6 +296,27 @@ uint8_t i2c_read(uint8_t address, uint8_t *data, uint8_t count)
 }
 
 {% endif %}
+{% if spi %}
+static void spi_init(void)
+{
+    SPI_CR2 = 0x03;                   /* SSM, SSI: always master, NSS is not used */
+    SPI_CR1 = {{ (4 + project.spi.mode + spi.br * 8) | hex2 }};                   /* MSTR, mode {{ project.spi.mode }}, fMASTER / {{ 2 * 2 ** spi.br }} */
+    SPI_CR1 = {{ (68 + project.spi.mode + spi.br * 8) | hex2 }};                   /* SPE */
+}
+
+uint8_t spi_transfer(uint8_t byte)
+{
+    SPI_DR = byte;
+    while (!(SPI_SR & 0x01)) { }      /* wait for RXNE */
+{% if project.spi.mode in (0, 2) %}
+    /* The byte is in, but the last clock pulse is not over and BSY does not show that.
+       A device may ignore a write if chip select rises before SCK is idle again. */
+    while ({{ "!(" if project.spi.mode == 2 }}P{{ spi_sck.port }}_IDR & {{ spi_sck.mask | hex2 }}{{ ")" if project.spi.mode == 2 }}) { }
+{% endif %}
+    return SPI_DR;
+}
+
+{% endif %}
 {% if pwm %}
 {% for n, pin, duty, value in pwm_channels %}
 void pwm_ch{{ n }}_set(uint16_t value)
@@ -420,6 +441,9 @@ void board_init(void)
 {% endif %}
 {% if i2c %}
     i2c_init();
+{% endif %}
+{% if spi %}
+    spi_init();
 {% endif %}
 {% if pwm %}
     tim2_init();

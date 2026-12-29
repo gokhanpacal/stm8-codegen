@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "name": "spi-loopback",
+  "chip": "STM8S103F3P6",
+  "clock": { "source": "hsi", "hsi_div": 1, "cpu_div": 1 },
+  "pins": {
+    "PB5": { "label": "LED", "mode": "output-od", "initial": "high" }
+  },
+  "peripherals": {
+    "SPI": { "max_hz": 1000000, "mode": 0 },
+    "TIM4": { "mode": "tick-1ms" },
+    "UART1": { "baud": 115200 }
+  }
+}

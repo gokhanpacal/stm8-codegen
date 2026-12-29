@@ -16,6 +16,7 @@ from .peripherals import (
     compute_baud,
     compute_i2c,
     compute_pwm,
+    compute_spi,
     compute_tick,
 )
 from .project import Project
@@ -40,6 +41,9 @@ def pin_users(project: Project, chip: Chip) -> dict[str, list[str]]:
             use(f"TIM2_{channel}", f"TIM2_{channel} (PWM)")
     if project.i2c_hz:
         for function in ("I2C_SCL", "I2C_SDA"):
+            use(function, function)
+    if project.spi:
+        for function in ("SPI_SCK", "SPI_MOSI", "SPI_MISO"):
             use(function, function)
     for channel in project.adc:
         if channel in chip.adc_channels:
@@ -94,6 +98,8 @@ def validate(project: Project, chip: Chip) -> list[str]:
             errors.append(
                 f"I2C: {project.i2c_hz} Hz needs a peripheral clock of at least {I2C_MIN_MASTER[project.i2c_hz]} Hz"
             )
+        if project.spi and not compute_spi(tree.f_master, project.spi.max_hz):
+            errors.append(f"SPI: the slowest clock at {tree.f_master} Hz is {tree.f_master / 256:.6g} Hz")
         if project.uart1:
             baud = compute_baud(tree.f_master, project.uart1.baud)
             if baud is None:

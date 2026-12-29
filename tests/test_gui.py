@@ -155,6 +155,21 @@ class GuiTest(unittest.TestCase):
         self.assertFalse(panel.interrupt.isVisible())
         self.assertIsNone(self.window.project.pins["PD3"].interrupt)
 
+    def test_spi(self):
+        panel = self.window.peripheral_panel
+        panel.spi.click()
+        pick(panel.spi_speed, 4_000_000)
+        pick(panel.spi_mode, 3)
+        spi = self.window.project.spi
+        self.assertEqual((spi.max_hz, spi.mode), (4_000_000, 3))
+        self.assertIn("MISO PC7. Runs at 4 MHz", panel.spi_info.text())
+        spi.max_hz = 3_000_000  # as an edited file could have
+        panel.load(self.window.project, self.window.chip)
+        self.assertEqual(panel.spi_speed.currentData(), 3_000_000)
+        self.assertIn("Runs at 2 MHz", panel.spi_info.text())
+        panel.spi.click()
+        self.assertIsNone(self.window.project.spi)
+
     def test_i2c(self):
         panel = self.window.peripheral_panel
         panel.i2c.click()

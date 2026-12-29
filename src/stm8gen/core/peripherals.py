@@ -1,4 +1,4 @@
-"""TIM4 tick, UART1 baud rate and TIM2 PWM, ADC and I2C clock arithmetic (RM0016)."""
+"""TIM4 tick, UART1 baud rate and TIM2 PWM, ADC, I2C and SPI clock arithmetic (RM0016)."""
 
 from __future__ import annotations
 
@@ -90,6 +90,21 @@ def compute_i2c(f_master: int, speed_hz: int) -> I2cTiming | None:
     # longest allowed rise time: 300 ns in fast mode, 1000 ns in standard mode
     triser = (freqr * 300 // 1000 if fast else freqr) + 1
     return I2cTiming(freqr, ccr, triser, fast, f_master / (clocks * ccr))
+
+
+@dataclass(frozen=True)
+class SpiClock:
+    br: int
+    hz: float
+
+
+def compute_spi(f_master: int, max_hz: int) -> SpiClock | None:
+    """Fastest SPI clock that is not above max_hz, or None if even the slowest one is."""
+    for br in range(8):
+        hz = f_master / (2 << br)
+        if hz <= max_hz:
+            return SpiClock(br, hz)
+    return None
 
 
 def compute_tick(f_master: int) -> Tick | None:

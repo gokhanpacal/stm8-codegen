@@ -15,7 +15,7 @@ from stm8gen.core.chip import load_chip
 from stm8gen.core.clock import compute_clock
 from stm8gen.core.errors import Stm8GenError
 from stm8gen.core.generate import generate, port_interrupts, port_setups, write_files
-from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_tick
+from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_i2c, compute_pwm, compute_spi, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
 
 CHIP = load_chip("STM8S103F3P6")
@@ -77,6 +77,9 @@ CONFIGS = {
     "i2c-fast": project({"PC3": {"label": "LED", "mode": "output-pp"}},
                         {"I2C": {"speed_hz": 400_000}, **TICK, **UART, **ADC, **pwm(CH1=5)}),
     "i2c-slow": project(peripherals={"I2C": {"speed_hz": 100_000}}, hsi_div=8, cpu_div=128),
+    "spi": project({"PA3": {"label": "CS", "mode": "output-pp", "initial": "high"}}, {"SPI": {"max_hz": 1_000_000}}),
+    "spi-mode-3": project(peripherals={"SPI": {"max_hz": 8_000_000, "mode": 3}, "I2C": {"speed_hz": 100_000}, **UART}),
+    "spi-mode-2": project(peripherals={"SPI": {"max_hz": 62_500, "mode": 2}}),
     "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
     "external": project(source="hse-external", hse_hz=16_000_000),
 }
@@ -207,6 +210,24 @@ class PeripheralTest(unittest.TestCase):
     def test_few_pwm_steps_warn(self):
         self.assertIn("only 80 duty steps", generate(project(peripherals=pwm(200_000, CH1=50))).warnings[0])
 
+    def test_spi(self):
+        for f_master, max_hz, expected in [
+            (16_000_000, 8_000_000, (0, 8e6)), (16_000_000, 1_000_000, (3, 1e6)), (16_000_000, 999_999, (4, 5e5)),
+            (16_000_000, 62_500, (7, 62_500)), (2_000_000, 8_000_000, (0, 1e6)),
+        ]:
+            got = compute_spi(f_master, max_hz)
+            self.assertEqual((got.br, got.hz), expected)
+        self.assertIsNone(compute_spi(16_000_000, 62_499))
+        self.assertIn("SPI_CR1 = 0x5C;", generate(CONFIGS["spi"]).files["board.c"])  # SPE, /16, MSTR
+        self.assertIn("SPI_CR1 = 0x47;", generate(CONFIGS["spi-mode-3"]).files["board.c"])  # SPE, /2, MSTR, CPOL, CPHA
+        # RXNE comes half a clock early in modes 0 and 2, and BSY is already clear by then
+        for mode, wait in enumerate(["while (PC_IDR & 0x20)", None, "while (!(PC_IDR & 0x20))", None]):
+            code = generate(project(peripherals={"SPI": {"max_hz": 1_000_000, "mode": mode}})).files["board.c"]
+            self.assertEqual("PC_IDR" in code, wait is not None)
+            self.assertIn(wait or "return SPI_DR;", code)
+        port = next(p for p in port_setups(CONFIGS["spi-mode-3"], CHIP) if p.port == "C")
+        self.assertEqual((port.mask, port.odr, port.ddr, port.cr1, port.cr2), (0xE0, 0x20, 0x60, 0xE0, 0x60))
+
     def test_i2c_timing(self):
         for f_master, speed, expected in [
             (16_000_000, 100_000, (16, 80, 17, False)),
@@ -270,6 +291,10 @@ class PeripheralTest(unittest.TestCase):
             ("must be one of", lambda: project(peripherals={"TIM4": {"mode": "pwm"}})),
             ("must be one of", lambda: project(peripherals={"UART1": {"baud": 9600, "rx_buffer": 20}})),
             ("must be one of", lambda: project(peripherals={"I2C": {"speed_hz": 1000}})),
+            ("must be one of", lambda: project(peripherals={"SPI": {"max_hz": 1000000, "mode": 4}})),
+            ("positive integer", lambda: project(peripherals={"SPI": {"max_hz": 0}})),
+            ("slowest clock at 16000000 Hz is 62500 Hz", lambda: project(peripherals={"SPI": {"max_hz": 62_499}})),
+            ("already used by SPI_MISO", lambda: project({"PC7": {"mode": "input-pullup"}}, {"SPI": {"max_hz": 1000000}})),
             ("at least 8000000 Hz", lambda: project(peripherals={"I2C": {"speed_hz": 400_000}}, hsi_div=4)),
             ("already used by I2C_SDA", lambda: project({"PB5": {"mode": "output-od"}}, {"I2C": {"speed_hz": 100_000}})),
             ("unknown key", lambda: project(peripherals={"TIM5": {}})),
@@ -397,7 +422,7 @@ class CompileTest(TempDirCase):
 
     # called as statements, and used as values
     ACTIONS = ["delay_ms(1)", "uart1_write(1)", 'uart1_print("x")'] + [f"pwm_ch{n}_set(PWM_PERIOD / 4)" for n in (1, 2, 3)]
-    VALUES = ["i2c_write(1, 0, 0)", "i2c_read(1, 0, 1)", "i2c_write_read(1, 0, 1, 0, 2)", "adc_read(2)", "millis()", "uart1_available()", "uart1_overflow()", "uart1_read()"]
+    VALUES = ["spi_transfer(0x9F)", "i2c_write(1, 0, 0)", "i2c_read(1, 0, 1)", "i2c_write_read(1, 0, 1, 0, 2)", "adc_read(2)", "millis()", "uart1_available()", "uart1_overflow()", "uart1_read()"]
 
     def build(self, name, compile_one, link):
         out = self.dir / name

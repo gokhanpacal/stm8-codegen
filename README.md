@@ -33,7 +33,7 @@ Early, but it runs on real hardware.
 | ADC, 10-bit, five inputs | yes | 0 V and 3.3 V on AIN3; other inputs and mid-scale not yet |
 | Pin interrupts | yes | rising and falling edges on PD3 |
 | I2C master, 100 and 400 kHz | yes | reads, writes and stuck-bus recovery with a TCA9548A at both speeds; the order of received bytes not yet |
-| SPI | planned | |
+| SPI master | yes | mode 0 from 62.5 kHz to 8 MHz with an ADXL373, reads and writes; modes 1 to 3 not yet |
 
 Supported chip: **STM8S103F3P6** (TSSOP20). Chips are described in JSON files;
 [adding one](CONTRIBUTING.md#adding-a-chip) is a good first contribution.
@@ -122,6 +122,8 @@ stm8gen flash project.json
 | `interrupt` | `falling`, `rising`, `both` (inputs; the same for all pins of a port) |
 | `ADC1.channels` | `AIN2` (PC4), `AIN3` (PD2), `AIN4` (PD3), `AIN5` (PD5), `AIN6` (PD6) |
 | `I2C.speed_hz` | 100000, 400000 |
+| `SPI.max_hz` | fastest clock the device allows; you get the nearest one that is not above it |
+| `SPI.mode` | 0 (default) to 3 |
 | `UART1.rx_buffer` | 0 (none), 16, 32 (default), 64 or 128 bytes of RAM |
 | `TIM2.channels` | `CH1` (PD4), `CH2` (PD3), `CH3` (PA3), each with a start `duty` in percent |
 
@@ -133,6 +135,7 @@ What you get in C:
 | `interrupt` on a pin of port D | calls `portd_interrupt()`, which you fill in in `main.c` |
 | `ADC1` | `adc_read(AIN3)`, from 0 to `ADC_MAX` (the supply voltage) |
 | `I2C` (SCL PB4, SDA PB5) | `i2c_write()`, `i2c_read()`, `i2c_write_read()`; each returns `I2C_OK` or what went wrong |
+| `SPI` (SCK PC5, MOSI PC6, MISO PC7) | `spi_transfer()` sends a byte and returns the one received; use any output as chip select |
 | `TIM2` | `PWM_PERIOD`, `pwm_ch1_set()` to `pwm_ch3_set()`: 0 is off, `PWM_PERIOD / 4` is 25% |
 | `TIM4` | `millis()`, `delay_ms()` |
 | `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()`, `uart1_overflow()` |

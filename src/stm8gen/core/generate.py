@@ -17,6 +17,7 @@ from .peripherals import (
     compute_baud,
     compute_i2c,
     compute_pwm,
+    compute_spi,
     compute_tick,
 )
 from .project import PinConfig, Project
@@ -51,6 +52,11 @@ def port_setups(project: Project, chip: Chip) -> list[PortSetup]:
     if project.i2c_hz:
         for function in ("I2C_SCL", "I2C_SDA"):  # released: the bus idles high
             pins[chip.pin_for(function)] = PinConfig("output-od", initial="high")
+    if project.spi:
+        idle = "high" if project.spi.mode >= 2 else "low"  # no clock edge when the SPI takes over
+        pins[chip.pin_for("SPI_SCK")] = PinConfig("output-pp", initial=idle, speed="fast")
+        pins[chip.pin_for("SPI_MOSI")] = PinConfig("output-pp", speed="fast")
+        pins[chip.pin_for("SPI_MISO")] = PinConfig("input-pullup")
     if project.pwm:
         for channel in project.pwm.channels:  # low until the timer takes over
             pins[chip.pin_for(f"TIM2_{channel}")] = PinConfig("output-pp")
@@ -131,12 +137,14 @@ def generate(project: Project) -> Result:
         # each turn of the wait loop takes at least 3 cycles
         adc_wakeup_loops=clock.f_cpu * ADC_WAKEUP_US // 3_000_000 + 1,
         i2c=compute_i2c(clock.f_master, project.i2c_hz) if project.i2c_hz else None,
+        spi_sck=chip.pins[chip.pin_for("SPI_SCK")],
         scl=chip.pins[chip.pin_for("I2C_SCL")],
         sda=chip.pins[chip.pin_for("I2C_SDA")],
         # each turn of these wait loops takes at least 5 and 3 cycles
         i2c_timeout_ms=I2C_TIMEOUT_MS,
         i2c_timeout_loops=clock.f_cpu * I2C_TIMEOUT_MS // 5_000 + 1,
         i2c_half_bit_loops=clock.f_cpu // 600_000 + 1,
+        spi=compute_spi(clock.f_master, project.spi.max_hz) if project.spi else None,
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
         interrupts=port_interrupts(project, chip),
