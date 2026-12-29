@@ -52,6 +52,8 @@ CONFIGS = {
     ),
     "tick": project(peripherals=TICK),
     "uart": project(peripherals=UART),
+    "uart-polled": project(peripherals={"UART1": {"baud": 9600, "rx_buffer": 0}}),
+    "uart-128": project(peripherals={"UART1": {"baud": 9600, "rx_buffer": 128}}),
     "tick+uart": project({"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART}),
     "pwm": project(peripherals=pwm(CH2=50)),
     "pwm-slow": project(peripherals=pwm(1, CH3=7.5)),
@@ -245,6 +247,7 @@ class PeripheralTest(unittest.TestCase):
             ("positive integer", lambda: project(peripherals={"UART1": {"baud": True}})),
             ("at least 200000 Hz", lambda: project(peripherals=TICK, cpu_div=128)),
             ("must be one of", lambda: project(peripherals={"TIM4": {"mode": "pwm"}})),
+            ("must be one of", lambda: project(peripherals={"UART1": {"baud": 9600, "rx_buffer": 20}})),
             ("unknown key", lambda: project(peripherals={"TIM5": {}})),
         ]:
             with self.subTest(text):
@@ -258,6 +261,15 @@ class PeripheralTest(unittest.TestCase):
 
     def test_baud_near_the_limit_warns(self):
         self.assertIn("UART1: 115200 baud is +2.12%", generate(project(peripherals=UART, hsi_div=8)).warnings[0])
+
+    def test_receive_buffer_is_optional(self):
+        self.assertEqual(CONFIGS["uart"].uart1.rx_buffer, 32)
+        code = generate(CONFIGS["uart"]).files["board.c"]
+        for text in ("rx_data[32]", "0x1F", "UART1_CR2 = 0x2C", "ENABLE_INTERRUPTS()"):
+            self.assertIn(text, code)
+        code = generate(CONFIGS["uart-polled"]).files["board.c"]
+        for text in ("rx_data", "ISR(", "ENABLE_INTERRUPTS"):
+            self.assertNotIn(text, code)
 
     def test_uart_pins(self):
         (port,) = port_setups(CONFIGS["uart"], CHIP)
@@ -361,7 +373,7 @@ class CompileTest(TempDirCase):
 
     # called as statements, and used as values
     ACTIONS = ["delay_ms(1)", "uart1_write(1)", 'uart1_print("x")'] + [f"pwm_ch{n}_set(PWM_PERIOD / 4)" for n in (1, 2, 3)]
-    VALUES = ["adc_read(2)", "millis()", "uart1_available()", "uart1_read()"]
+    VALUES = ["adc_read(2)", "millis()", "uart1_available()", "uart1_overflow()", "uart1_read()"]
 
     def build(self, name, compile_one, link):
         out = self.dir / name
@@ -401,6 +413,8 @@ class CompileTest(TempDirCase):
             handlers = {f"port{i.port.lower()}_isr": i.irq for i in port_interrupts(cfg, CHIP)}
             if cfg.tick:
                 handlers["tim4_isr"] = 23
+            if cfg.uart1 and cfg.uart1.rx_buffer:
+                handlers["uart1_rx_isr"] = 18
             if not handlers:
                 continue
             image = {}

@@ -28,7 +28,7 @@ Early, but it runs on real hardware.
 | External clock (HSE) | yes | not yet |
 | GPIO | yes | outputs, and an input with pull-up |
 | 1 ms tick: `millis()`, `delay_ms()` (TIM4) | yes | yes |
-| UART1, polled | yes | internal loopback at 115200 baud |
+| UART1 with receive buffer | yes | echo to a PC at 115200 baud |
 | PWM on three channels (TIM2) | yes | 1 kHz, 0 to 100% |
 | ADC, 10-bit, five inputs | yes | 0 V and 3.3 V on AIN3; other inputs and mid-scale not yet |
 | Pin interrupts | yes | rising and falling edges on PD3 |
@@ -105,7 +105,7 @@ stm8gen flash project.json
     "ADC1": { "channels": ["AIN3"] },
     "TIM2": { "mode": "pwm", "frequency_hz": 1000, "channels": { "CH1": { "duty": 25 } } },
     "TIM4": { "mode": "tick-1ms" },
-    "UART1": { "baud": 115200 }
+    "UART1": { "baud": 115200, "rx_buffer": 32 }
   }
 }
 ```
@@ -120,6 +120,7 @@ stm8gen flash project.json
 | `speed` | `slow`, `fast` (outputs) |
 | `interrupt` | `falling`, `rising`, `both` (inputs; the same for all pins of a port) |
 | `ADC1.channels` | `AIN2` (PC4), `AIN3` (PD2), `AIN4` (PD3), `AIN5` (PD5), `AIN6` (PD6) |
+| `UART1.rx_buffer` | 0 (none), 16, 32 (default), 64 or 128 bytes of RAM |
 | `TIM2.channels` | `CH1` (PD4), `CH2` (PD3), `CH3` (PA3), each with a start `duty` in percent |
 
 What you get in C:
@@ -131,9 +132,11 @@ What you get in C:
 | `ADC1` | `adc_read(AIN3)`, from 0 to `ADC_MAX` (the supply voltage) |
 | `TIM2` | `PWM_PERIOD`, `pwm_ch1_set()` to `pwm_ch3_set()`: 0 is off, `PWM_PERIOD / 4` is 25% |
 | `TIM4` | `millis()`, `delay_ms()` |
-| `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()` |
+| `UART1` (8N1, TX PD5, RX PD6) | `uart1_write()`, `uart1_print()`, `uart1_available()`, `uart1_read()`, `uart1_overflow()` |
 
-UART1 has no receive buffer yet: read each byte before the next one arrives.
+Received bytes wait in the buffer until you read them. `uart1_overflow()` tells you if it was full and
+bytes were lost. The buffer covers bursts, not a stream that stays faster than your program: the internal
+clock can be 1% off, so echoing thousands of bytes without a pause will eventually lose some. With `rx_buffer` 0, read each byte before the next one arrives.
 You get a warning when the tick or baud rate is not exact enough, and an error when the baud rate
 would be more than 2.5% off.
 

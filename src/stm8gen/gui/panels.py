@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from ..core.chip import Chip
 from ..core.clock import compute_clock
 from ..core.peripherals import compute_adc_clock, compute_baud, compute_pwm, compute_tick
-from ..core.project import PWM_CHANNELS, PinConfig, Project, PwmConfig, Uart1Config
+from ..core.project import PWM_CHANNELS, RX_BUFFERS, PinConfig, Project, PwmConfig, Uart1Config
 
 MODES = {
     None: "Not used",
@@ -274,6 +274,10 @@ class PeripheralPanel(Panel):
         self.uart_info = _note()
         form = QFormLayout()
         form.addRow("Baud rate", self.baud)
+        self.rx_buffer = _fill(QComboBox(), {n: f"{n} bytes" if n else "None" for n in RX_BUFFERS})
+        self.rx_buffer.setCurrentIndex(self.rx_buffer.findData(Uart1Config.rx_buffer))
+        self.rx_buffer.setToolTip("Keeps received bytes in RAM until your program reads them")
+        form.addRow("Receive buffer", self.rx_buffer)
         layout = QVBoxLayout(self)
         layout.addWidget(self.tick)
         layout.addWidget(self.tick_info)
@@ -295,6 +299,7 @@ class PeripheralPanel(Panel):
         self.frequency.valueChanged.connect(self._edited)
         self.uart.clicked.connect(self._edited)
         self.baud.activated.connect(self._edited)
+        self.rx_buffer.activated.connect(self._edited)
         self.baud.lineEdit().editingFinished.connect(self._baud_typed)
 
     def _pwm_toggled(self, on: bool) -> None:
@@ -318,7 +323,9 @@ class PeripheralPanel(Panel):
         uart = self.project.uart1
         self.uart.setChecked(uart is not None)
         self.baud.setEnabled(uart is not None)
+        self.rx_buffer.setEnabled(uart is not None)
         if uart:
+            self.rx_buffer.setCurrentIndex(self.rx_buffer.findData(uart.rx_buffer))
             self.baud.setEditText(str(uart.baud))
         baud = compute_baud(f_master, uart.baud) if uart else None
         pins = f"TX {self.chip.pin_for('UART1_TX')}, RX {self.chip.pin_for('UART1_RX')}, 8N1."
@@ -364,5 +371,5 @@ class PeripheralPanel(Panel):
         self.project.pwm = PwmConfig(self.frequency.value(), channels) if self.pwm.isChecked() else None
         text = self.baud.currentText()
         previous = self.project.uart1.baud if self.project.uart1 else 115200
-        self.project.uart1 = Uart1Config(int(text) if text.isdigit() and int(text) else previous) \
-            if self.uart.isChecked() else None
+        baud = int(text) if text.isdigit() and int(text) else previous
+        self.project.uart1 = Uart1Config(baud, self.rx_buffer.currentData()) if self.uart.isChecked() else None

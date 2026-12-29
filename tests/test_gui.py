@@ -155,6 +155,15 @@ class GuiTest(unittest.TestCase):
         self.assertFalse(panel.interrupt.isVisible())
         self.assertIsNone(self.window.project.pins["PD3"].interrupt)
 
+    def test_receive_buffer(self):
+        panel = self.window.peripheral_panel
+        self.assertFalse(panel.rx_buffer.isEnabled())
+        panel.uart.click()
+        self.assertEqual(self.window.project.uart1.rx_buffer, 32)
+        pick(panel.rx_buffer, 64)
+        self.assertEqual(self.window.project.uart1.rx_buffer, 64)
+        self.assertIn("rx_data[64]", self.window.previews["board.c"].toPlainText())
+
     def test_adc_and_peripheral_conflict(self):
         panel = self.window.peripheral_panel
         self.assertEqual(list(panel.adc), ["AIN2", "AIN3", "AIN4", "AIN5", "AIN6"])
