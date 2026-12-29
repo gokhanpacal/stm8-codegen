@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "name": "pot-dimmer",
+  "chip": "STM8S103F3P6",
+  "clock": { "source": "hsi", "hsi_div": 1, "cpu_div": 1 },
+  "peripherals": {
+    "ADC1": { "channels": ["AIN3"] },
+    "TIM2": { "mode": "pwm", "frequency_hz": 1000, "channels": { "CH1": { "duty": 0 } } }
+  }
+}

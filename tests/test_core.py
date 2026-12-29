@@ -15,7 +15,7 @@ from stm8gen.core.chip import load_chip
 from stm8gen.core.clock import compute_clock
 from stm8gen.core.errors import Stm8GenError
 from stm8gen.core.generate import generate, port_setups, write_files
-from stm8gen.core.peripherals import compute_baud, compute_pwm, compute_tick
+from stm8gen.core.peripherals import compute_adc_clock, compute_baud, compute_pwm, compute_tick
 from stm8gen.core.project import load_project, parse_project, project_to_dict
 
 CHIP = load_chip("STM8S103F3P6")
@@ -30,6 +30,8 @@ def project(pins=None, peripherals=None, **clock):
 
 TICK = {"TIM4": {"mode": "tick-1ms"}}
 UART = {"UART1": {"baud": 115200}}
+
+ADC = {"ADC1": {"channels": ["AIN3", "AIN2"]}}
 
 
 def pwm(frequency_hz=1000, **duties):
@@ -53,8 +55,11 @@ CONFIGS = {
     "tick+uart": project({"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART}),
     "pwm": project(peripherals=pwm(CH2=50)),
     "pwm-slow": project(peripherals=pwm(1, CH3=7.5)),
+    "adc": project(peripherals=ADC),
+    "adc-slow": project(peripherals=ADC, hsi_div=8, cpu_div=128),
     "everything": project(
-        {"PB5": {"label": "LED", "mode": "output-od"}}, {**TICK, **UART, **pwm(20_000, CH1=0, CH2=33.3, CH3=100)}
+        {"PB5": {"label": "LED", "mode": "output-od"}},
+        {**TICK, **UART, **ADC, **pwm(20_000, CH1=0, CH2=33.3, CH3=100)},
     ),
     "crystal": project(source="hse-crystal", hse_hz=8_000_000, cpu_div=2),
     "external": project(source="hse-external", hse_hz=16_000_000),
@@ -182,8 +187,36 @@ class PeripheralTest(unittest.TestCase):
     def test_few_pwm_steps_warn(self):
         self.assertIn("only 80 duty steps", generate(project(peripherals=pwm(200_000, CH1=50))).warnings[0])
 
+    def test_adc_clock(self):
+        for f_master, expected in [
+            (16_000_000, (2, 4, 4e6)), (10_000_000, (1, 3, 10e6 / 3)), (8_000_000, (0, 2, 4e6)), (2_000_000, (0, 2, 1e6)),
+        ]:
+            got = compute_adc_clock(f_master, 1_000_000, 4_000_000)
+            self.assertEqual((got.spsel, got.divider, got.hz), expected)
+        self.assertIsNone(compute_adc_clock(1_900_000, 1_000_000, 4_000_000))
+
+    def test_adc_code(self):
+        files = generate(CONFIGS["adc"]).files
+        for text in ("ADC_TDRL = 0x0C", "ADC_CR1 = 0x21"):
+            self.assertIn(text, files["board.c"])
+        self.assertIn("#define AIN2 2  /* PC4 */", files["board.h"])
+
+    def test_two_peripherals_on_one_pin(self):
+        for adc, other, text in [
+            ("AIN4", pwm(CH2=50), "pin PD3: used by both TIM2_CH2 (PWM) and AIN4 (ADC)"),
+            ("AIN5", UART, "pin PD5: used by both UART1_TX and AIN5 (ADC)"),
+        ]:
+            with self.subTest(text), self.assertRaises(Stm8GenError) as caught:
+                generate(project(peripherals={"ADC1": {"channels": [adc]}, **other}))
+            self.assertIn(text, str(caught.exception))
+
     def test_rejected(self):
         for text, make in [
+            ("AIN3 (ADC)", lambda: project({"PD2": {"mode": "output-pp"}}, ADC)),
+            ("has no AIN9", lambda: project(peripherals={"ADC1": {"channels": ["AIN9"]}})),
+            ("listed twice", lambda: project(peripherals={"ADC1": {"channels": ["AIN3", "AIN3"]}})),
+            ("list of names", lambda: project(peripherals={"ADC1": {"channels": "AIN3"}})),
+            ("at least 2000000 Hz", lambda: project(peripherals=ADC, source="hse-crystal", hse_hz=1_000_000)),
             ("TIM2_CH1", lambda: project({"PD4": {"mode": "output-pp"}}, pwm(CH1=50))),
             ("at least one channel", lambda: project(peripherals=pwm())),
             ("out of range", lambda: project(peripherals=pwm(5_000_000, CH1=50))),
@@ -294,7 +327,7 @@ class CompileTest(TempDirCase):
 
     # called as statements, and used as values
     ACTIONS = ["delay_ms(1)", "uart1_write(1)", 'uart1_print("x")'] + [f"pwm_ch{n}_set(PWM_PERIOD / 4)" for n in (1, 2, 3)]
-    VALUES = ["millis()", "uart1_available()", "uart1_read()"]
+    VALUES = ["adc_read(2)", "millis()", "uart1_available()", "uart1_read()"]
 
     def build(self, name, compile_one, link):
         out = self.dir / name

@@ -10,7 +10,7 @@ from jinja2 import Environment, PackageLoader, StrictUndefined
 from .chip import Chip, load_chip
 from .clock import compute_clock
 from .errors import Stm8GenError
-from .peripherals import compute_baud, compute_pwm, compute_tick
+from .peripherals import ADC_WAKEUP_US, compute_adc_clock, compute_baud, compute_pwm, compute_tick
 from .project import PinConfig, Project
 from .usercode import merge
 from .validate import validate
@@ -43,6 +43,8 @@ def port_setups(project: Project, chip: Chip) -> list[PortSetup]:
     if project.pwm:
         for channel in project.pwm.channels:  # low until the timer takes over
             pins[chip.pin_for(f"TIM2_{channel}")] = PinConfig("output-pp")
+    for channel in project.adc:
+        pins[chip.pin_for(channel)] = PinConfig("input-floating")
     ports: dict[str, dict[str, int]] = {}
     for name, cfg in pins.items():
         pin = chip.pins[name]
@@ -80,6 +82,11 @@ def generate(project: Project) -> Result:
         clock=clock,
         tick=compute_tick(clock.f_master) if project.tick else None,
         pwm=compute_pwm(clock.f_master, project.pwm.frequency_hz) if project.pwm else None,
+        adc=compute_adc_clock(clock.f_master, chip.adc_min_hz, chip.adc_max_hz) if project.adc else None,
+        adc_channels=[(name, int(name[3:]), chip.pin_for(name)) for name in project.adc],
+        adc_tdrl=sum(1 << int(name[3:]) for name in project.adc),
+        # each turn of the wait loop takes at least 3 cycles
+        adc_wakeup_loops=clock.f_cpu * ADC_WAKEUP_US // 3_000_000 + 1,
         baud=compute_baud(clock.f_master, project.uart1.baud) if project.uart1 else None,
         ports=port_setups(project, chip),
         labels=[(c.label, chip.pins[n], c) for n, c in sorted(project.pins.items()) if c.label],

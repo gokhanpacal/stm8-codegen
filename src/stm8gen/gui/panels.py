@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..core.chip import Chip
 from ..core.clock import compute_clock
-from ..core.peripherals import compute_baud, compute_pwm, compute_tick
+from ..core.peripherals import compute_adc_clock, compute_baud, compute_pwm, compute_tick
 from ..core.project import PWM_CHANNELS, PinConfig, Project, PwmConfig, Uart1Config
 
 MODES = {
@@ -254,6 +254,10 @@ class PeripheralPanel(Panel):
             duty.valueChanged.connect(self._edited)
         self.pwm_info = _note()
         self.uart = QCheckBox("UART1")
+        self.adc_title = QLabel("ADC1 inputs")
+        self.adc_layout = QVBoxLayout()
+        self.adc: dict[str, QCheckBox] = {}  # made for the chip in _show_adc
+        self.adc_info = _note()
         self.baud = QComboBox()
         self.baud.setEditable(True)
         self.baud.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -273,6 +277,10 @@ class PeripheralPanel(Panel):
         layout.addWidget(self.uart)
         layout.addLayout(form)
         layout.addWidget(self.uart_info)
+        layout.addSpacing(12)
+        layout.addWidget(self.adc_title)
+        layout.addLayout(self.adc_layout)
+        layout.addWidget(self.adc_info)
         layout.addStretch()
         self.tick.clicked.connect(self._edited)
         self.pwm.clicked.connect(self._pwm_toggled)
@@ -298,6 +306,7 @@ class PeripheralPanel(Panel):
             f"Gives millis() and delay_ms(). Error {tick.error:+.3%}." if tick else "Gives millis() and delay_ms()."
         )
         self._show_pwm(f_master)
+        self._show_adc(f_master)
         uart = self.project.uart1
         self.uart.setChecked(uart is not None)
         self.baud.setEnabled(uart is not None)
@@ -324,8 +333,25 @@ class PeripheralPanel(Panel):
         pwm = compute_pwm(f_master, config.frequency_hz) if config else None
         self.pwm_info.setText(f"{pwm.counts} duty steps at {pwm.frequency:.6g} Hz." if pwm else "")
 
+    def _show_adc(self, f_master: int) -> None:
+        if list(self.adc) != self.chip.adc_channels:
+            for box in self.adc.values():
+                self.adc_layout.removeWidget(box)
+                box.deleteLater()
+            self.adc = {name: QCheckBox(f"{name}, {self.chip.pin_for(name)}") for name in self.chip.adc_channels}
+            for box in self.adc.values():
+                self.adc_layout.addWidget(box)
+                box.clicked.connect(self._edited)
+        for name, box in self.adc.items():
+            box.setChecked(name in self.project.adc)
+        clock = compute_adc_clock(f_master, self.chip.adc_min_hz, self.chip.adc_max_hz) if self.project.adc else None
+        self.adc_info.setText(f"10-bit, ADC clock {format_hz(round(clock.hz))}." if clock else "")
+
     def _store(self) -> None:
         self.project.tick = self.tick.isChecked()
+        # a channel the chip does not have can only come from an edited file; keep it so the error stays visible
+        unknown = [name for name in self.project.adc if name not in self.adc]
+        self.project.adc = sorted([name for name, box in self.adc.items() if box.isChecked()] + unknown)
         channels = {name: duty.value() for name, (enabled, duty) in self.channels.items() if enabled.isChecked()}
         self.project.pwm = PwmConfig(self.frequency.value(), channels) if self.pwm.isChecked() else None
         text = self.baud.currentText()

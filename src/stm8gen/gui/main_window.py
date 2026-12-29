@@ -24,7 +24,7 @@ from ..core.chip import available_chips, load_chip
 from ..core.errors import Stm8GenError
 from ..core.generate import generate, write_files
 from ..core.project import Project, load_project, save_project
-from ..core.validate import reserved_pins
+from ..core.validate import pin_users
 from ..toolchain.sdcc import BuildResult, Diagnostic, build
 from ..toolchain.stvp import flash
 from .chip_view import COLORS, ChipView, PinState
@@ -237,15 +237,15 @@ class MainWindow(QMainWindow):
         self.pin_panel.show_pin(name)
         self.settings.setCurrentIndex(0)
 
-    def _pin_states(self, reserved: dict[str, str]) -> dict[str, PinState]:
+    def _pin_states(self, users: dict[str, list[str]]) -> dict[str, PinState]:
         states = {}
         for name, pin in self.chip.pins.items():
             cfg = self.project.pins.get(name)
             if pin.kind != "io":
                 states[name] = PinState("power")
-            elif name in reserved:
-                user = reserved[name].split(" (")[0].removeprefix("the ")
-                states[name] = PinState("conflict" if cfg else "peripheral", f"{user} + GPIO" if cfg else user)
+            elif name in users:
+                names = [user.split(" (")[0].removeprefix("the ") for user in users[name]] + ["GPIO"] * bool(cfg)
+                states[name] = PinState("conflict" if len(names) > 1 else "peripheral", " + ".join(names))
             elif cfg:
                 states[name] = PinState("output" if cfg.is_output else "input", cfg.label or cfg.mode)
         return states
@@ -256,11 +256,11 @@ class MainWindow(QMainWindow):
         self.state_label.setText(self.chip.name)
         self.folder_action.setEnabled(self.path is not None)
 
-        reserved = reserved_pins(self.project, self.chip)
-        self.pin_panel.reserved = reserved
+        users = pin_users(self.project, self.chip)
+        self.pin_panel.reserved = {name: " and ".join(names) for name, names in users.items()}
         for panel in self.panels:
             panel.load(self.project, self.chip)
-        self.chip_view.set_chip(self.chip, self._pin_states(reserved))
+        self.chip_view.set_chip(self.chip, self._pin_states(users))
         try:
             result = generate(self.project)
         except Stm8GenError as exc:

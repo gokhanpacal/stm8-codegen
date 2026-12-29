@@ -55,6 +55,7 @@ class Project:
     tick: bool = False  # TIM4 as 1 ms time base
     uart1: Uart1Config | None = None
     pwm: PwmConfig | None = None  # TIM2
+    adc: list[str] = field(default_factory=list)  # channels, such as AIN3
 
 
 def _check_keys(data, allowed: set[str], required: set[str], where: str) -> list[str]:
@@ -118,8 +119,18 @@ def parse_project(data) -> Project:
 
     peripherals = data.get("peripherals", {})
     tim4 = uart1 = pwm = None
-    peripheral_errors = _check_keys(peripherals, {"TIM2", "TIM4", "UART1"}, set(), "peripherals")
+    adc: list[str] = []
+    peripheral_errors = _check_keys(peripherals, {"ADC1", "TIM2", "TIM4", "UART1"}, set(), "peripherals")
     if not peripheral_errors:
+        if "ADC1" in peripherals:
+            adc_errors = _check_keys(peripherals["ADC1"], {"channels"}, {"channels"}, "ADC1")
+            if not adc_errors:
+                adc = peripherals["ADC1"]["channels"]
+                if not isinstance(adc, list) or not all(isinstance(c, str) for c in adc):
+                    adc_errors = ["ADC1: 'channels' must be a list of names such as AIN3"]
+                elif len(set(adc)) != len(adc):
+                    adc_errors = ["ADC1: a channel is listed twice"]
+            peripheral_errors += adc_errors
         if "TIM2" in peripherals:
             pwm, pwm_errors = _parse_pwm(peripherals["TIM2"])
             peripheral_errors += pwm_errors
@@ -145,6 +156,7 @@ def parse_project(data) -> Project:
         tick=tim4 is not None,
         uart1=Uart1Config(**uart1) if uart1 else None,
         pwm=pwm,
+        adc=sorted(adc),
     )
 
 
@@ -172,6 +184,8 @@ def project_to_dict(project: Project) -> dict:
             pin["speed"] = cfg.speed
         data["pins"][name] = pin
     peripherals = {}
+    if project.adc:
+        peripherals["ADC1"] = {"channels": sorted(project.adc)}
     if project.pwm:
         peripherals["TIM2"] = {
             "mode": "pwm",

@@ -42,6 +42,15 @@ ISR(tim4_isr, {{ chip.irqs.TIM4_UPDATE }});
 uint32_t millis(void);
 void delay_ms(uint16_t ms);  /* accurate to one tick; needs interrupts enabled */
 {% endif %}
+{% if adc %}
+
+/* 10-bit ADC at {{ "%.6g" | format(adc.hz / 1e6) }} MHz: 0 is GND, ADC_MAX is the supply voltage. */
+#define ADC_MAX 1023U
+{% for name, n, pin in adc_channels %}
+#define {{ name }} {{ n }}  /* {{ pin }} */
+{% endfor %}
+uint16_t adc_read(uint8_t channel);  /* for example adc_read({{ adc_channels[0][0] }}) */
+{% endif %}
 {% if pwm %}
 
 /* PWM from TIM2 at {{ "%.6g" | format(pwm.frequency) }} Hz. The duty cycle is value / PWM_PERIOD:
