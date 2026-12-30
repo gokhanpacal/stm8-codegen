@@ -79,6 +79,28 @@ def hex_addresses(text: str) -> set[int]:
     return addresses
 
 
+def check_hex(path: Path, chip: Chip) -> int:
+    """Returns the number of bytes in an Intel HEX file; raises if it is damaged or outside the chip's flash."""
+    try:
+        text = path.read_text(encoding="ascii")
+        records = [bytes.fromhex(line[1:]) for line in text.split()]
+    except (OSError, ValueError) as exc:
+        raise Stm8GenError(f"cannot read {path}: {exc}") from exc
+    if (
+        any(line[0] != ":" for line in text.split())
+        or any(len(r) < 5 or len(r) != r[0] + 5 or sum(r) & 0xFF or r[3] not in (0, 1, 4) for r in records)
+        or not records
+        or records[-1][3] != 1
+    ):
+        raise Stm8GenError(f"{path}: not a complete Intel HEX file")
+    addresses = hex_addresses(text)
+    if not addresses:
+        raise Stm8GenError(f"{path}: contains no data")
+    if min(addresses) < FLASH_START or max(addresses) >= FLASH_START + chip.flash_bytes:
+        raise Stm8GenError(f"{path}: does not fit the {chip.flash_bytes} bytes of flash in {chip.name}")
+    return len(addresses)
+
+
 def build(folder: Path, name: str, chip: Chip) -> BuildResult:
     """Compile every .c file in folder. A failed build never leaves a hex file behind."""
     sdcc = find_sdcc()

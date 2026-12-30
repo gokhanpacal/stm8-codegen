@@ -11,7 +11,7 @@ from .core.errors import Stm8GenError
 from .core.generate import generate, write_files
 from .core.project import load_project
 from .core.vscode import vscode_files
-from .toolchain.sdcc import build
+from .toolchain.sdcc import build, check_hex
 from .toolchain.stvp import flash
 
 
@@ -39,6 +39,17 @@ def run_project_command(command: str, project_file: Path, out: Path) -> int:
     return 0
 
 
+def flash_hex(hex_path: Path, chip_name: str | None) -> int:
+    """Program a file that is already built, from any toolchain."""
+    if not chip_name:
+        raise Stm8GenError("a HEX file does not name its chip; add --chip, for example --chip STM8S103F3P6")
+    chip = load_chip(chip_name)
+    print(f"{hex_path}: {check_hex(hex_path, chip)} of {chip.flash_bytes} bytes")
+    flash(hex_path, chip)
+    print(f"{chip.name}: programmed and verified")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stm8gen", description="Code generator for STM8S")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -50,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         sub = commands.add_parser(name, help=text)
         sub.add_argument("project", type=Path)
         sub.add_argument("-o", "--out", type=Path, help="output folder (default: next to the project file)")
+        if name == "flash":
+            sub.add_argument("--chip", help="program an existing .hex or .ihx file into this chip, without a project")
     gui = commands.add_parser("gui", help="open the graphical editor")
     gui.add_argument("project", type=Path, nargs="?")
     commands.add_parser("chips", help="list supported chips")
@@ -68,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return run(args.project)
     try:
+        if args.command == "flash" and args.project.suffix.lower() in (".hex", ".ihx"):
+            return flash_hex(args.project, args.chip)
         return run_project_command(args.command, args.project, args.out or args.project.parent)
     except Stm8GenError as exc:
         for message in exc.messages:

@@ -139,7 +139,10 @@ generated one, delete its first line and it is yours. Tried on Windows; not yet 
 stm8gen generate project.json
 stm8gen build project.json
 stm8gen flash project.json
+stm8gen flash firmware.hex --chip STM8S103F3P6
 ```
+
+The last one programs a file that is already built, by any toolchain.
 
 ## Contributing
 

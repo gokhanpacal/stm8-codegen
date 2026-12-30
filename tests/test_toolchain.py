@@ -1,9 +1,12 @@
+import contextlib
+import io
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from stm8gen.cli import main
 from stm8gen.core.chip import load_chip
 from stm8gen.core.errors import Stm8GenError
 from stm8gen.toolchain import sdcc, stvp
@@ -97,6 +100,39 @@ class FlashTest(unittest.TestCase):
         ]:
             with self.subTest(text), self.assertRaisesRegex(Stm8GenError, text):
                 self.flash(output)
+
+
+class FlashHexTest(unittest.TestCase):
+    GOOD = ":0480000082008080FA\n:00000001FF\n"
+
+    def flash(self, text, *args):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("stm8gen.cli.flash") as flash:
+            path = Path(folder) / "t.hex"
+            path.write_text(text, encoding="ascii")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["flash", str(path), *args])
+            return code, flash.call_count, out.getvalue() + err.getvalue()
+
+    def test_programs_an_existing_file(self):
+        code, calls, text = self.flash(self.GOOD, "--chip", "STM8S103F3P6")
+        self.assertEqual((code, calls), (0, 1))
+        self.assertIn("4 of 8192 bytes", text)
+
+    def test_refuses_before_programming(self):
+        chip = ("--chip", "STM8S103F3P6")
+        for text, args, message in [
+            (self.GOOD, (), "--chip"),
+            (self.GOOD.replace("80FA", "80FB"), chip, "not a complete"),
+            (self.GOOD.splitlines()[0], chip, "not a complete"),
+            (":00000001FF\n", chip, "no data"),
+            (":01A00000005F\n:00000001FF\n", chip, "does not fit"),
+            ("", chip, "not a complete"),
+        ]:
+            with self.subTest(message):
+                code, calls, output = self.flash(text, *args)
+                self.assertEqual((code, calls), (1, 0))
+                self.assertIn(message, output)
 
 
 if __name__ == "__main__":
