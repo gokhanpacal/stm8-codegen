@@ -432,6 +432,26 @@ class CliTest(TempDirCase):
         self.assertEqual(code, 1)
         self.assertIn("unknown chip", err)
 
+    def run_check(self, **project):
+        path = self.dir / "p.json"
+        path.write_text(json.dumps({"schema": 1, "name": "x", "chip": "STM8S103F3P6"} | project), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["check", str(path)])
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["p.json"])  # nothing written
+        return code, out.getvalue(), err.getvalue()
+
+    def test_check_writes_nothing(self):
+        code, out, err = self.run_check(pins={"PA1": {"mode": "input-pullup"}})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("ok", out)
+        code, out, err = self.run_check(clock={"source": "hse-external", "hse_hz": 16_000_000})
+        self.assertEqual(code, 0)
+        self.assertIn("warning: option byte OPT4", err)
+        code, out, err = self.run_check(pins={"PB5": {"mode": "output-pp"}})
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("error: pin PB5: is true open-drain", err)
+
 
 class ExampleTest(unittest.TestCase):
     def test_saving_keeps_everything(self):
