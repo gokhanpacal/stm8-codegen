@@ -1,4 +1,4 @@
-"""Command line: stm8gen generate | build | flash | gui | chips"""
+"""Command line: stm8gen check | generate | build | flash | gui | chips"""
 
 from __future__ import annotations
 
@@ -50,9 +50,19 @@ def flash_hex(hex_path: Path, chip_name: str | None) -> int:
     return 0
 
 
+def check_project(project_file: Path) -> int:
+    """Apply every rule that generate applies, without writing files."""
+    for warning in generate(load_project(project_file)).warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    print(f"{project_file}: ok")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="stm8gen", description="Code generator for STM8S")
     commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="check a project file without writing anything")
+    check.add_argument("project", type=Path)
     for name, text in [
         ("generate", "generate C code from a project file"),
         ("build", "generate, then compile with SDCC"),
@@ -83,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "flash" and args.project.suffix.lower() in (".hex", ".ihx"):
             return flash_hex(args.project, args.chip)
+        if args.command == "check":
+            return check_project(args.project)
         return run_project_command(args.command, args.project, args.out or args.project.parent)
     except Stm8GenError as exc:
         for message in exc.messages:

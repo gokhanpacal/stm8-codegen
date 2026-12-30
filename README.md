@@ -136,6 +136,7 @@ generated one, delete its first line and it is yours. Tried on Windows; not yet 
 ### Command line
 
 ```
+stm8gen check project.json      # writes nothing
 stm8gen generate project.json
 stm8gen build project.json
 stm8gen flash project.json
